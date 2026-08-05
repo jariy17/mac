@@ -1,0 +1,6 @@
+// A clip path must name a video. Checked before resolution, because template
+// resolution would otherwise place a bare name like "dark" as a built-in PNG.
+val e = edit {
+    clip "dark"
+};
+// expect runtime error: is not a video mac can read

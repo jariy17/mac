@@ -105,8 +105,10 @@ namespace parser {
         shared_ptr<Expr<T>> expression();
         template <typename T>
         shared_ptr<Expr<T>> memeLiteral();
+        // Also parses 'edit { }': the two blocks share this body because they
+        // differ only in the extra clip/caption entry forms and the error text.
         template <typename T>
-        shared_ptr<Expr<T>> gifBlock();
+        shared_ptr<Expr<T>> gifBlock(bool isEdit = false);
         template <typename T>
         shared_ptr<Expr<T>> gridBlock();
         template <typename T>

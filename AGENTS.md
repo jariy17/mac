@@ -98,6 +98,7 @@ All three must pass before pushing.
 | MP4 output | `gif { ... } => "clip.mp4"` H.264 via ffmpeg | v0.14 |
 | Sound cues | `@dark "hi" : 2s sound ding`, `--- wipe 300ms sound whoosh ---` (mp4 only) | v0.14 |
 | Sound-driven duration | `@dark "hi" : sound narration` holds for the bite's length | v0.14 |
+| Video clips | `edit { clip "x.mp4" 2s..8s caption "text" }` samples footage at 30fps (needs ffmpeg) | v0.15 |
 
 ### Available Templates
 
@@ -202,23 +203,27 @@ Version lives in the `VERSION` file (single source of truth). CMake injects it a
 ## Architecture Notes
 
 - `print` is a language keyword, not a native function
-- `gif`, `grid`, `loop`, `sound` are contextual keywords (parsed as identifiers, checked in parser)
+- `gif`, `grid`, `edit`, `loop`, `sound`, `clip`, `caption`, `trim` are contextual keywords (parsed as identifiers, checked in parser)
 - Most implementation lives in headers due to C++ templates
 - `MacValue` is a `std::variant` with 13 alternatives (string, double, bool, monostate, MacCallable, MacInstance, MacArray, MacMap, RenderSurface, MacMeme, MacGif, MacTimeline, MacEnum)
 - The analyzer outputs JSON via `nlohmann/json` for LSP consumption
-- `MacTimeline` is an internal C++ class for gif transition rendering - not exposed to users, used automatically by `gif { }` blocks with `--- transition ---` syntax
+- `MacTimeline` is an internal C++ class for keyframe rendering - not exposed to users, used automatically by `gif { }` blocks with `--- transition ---` syntax, and unconditionally by `edit { }`
 - `Environment` tracks `immutables` set for `val` enforcement
 - `pendingTailExpr_` parser field communicates tail expressions for implicit returns
 - `MAC_OUTPUT_DIR` env var overrides default output directory (`~/mac/output/`)
 - Output paths are sanitized (directory components stripped) to prevent path traversal
 - Template and sound resolution validate canonical paths stay under script/binary directories
   via the shared `MacMeme::isUnder` helper (a prefix compare alone lets a symlink escape)
-- Max image dimensions clamped to 4096x4096, max GIF frames capped at 500
+- Max image dimensions clamped to 4096x4096, max GIF frames capped at 500, max edit-block source frames at 9000. The cap `MacTimeline::emitFrames` enforces is the `maxSourceFrames` field, not the constant, so an edit block can raise it
 - `MacTimeline::planSteps()` is the single timing walk: `emitFrames`, cue offsets, and `--plan` all consume it, so a planned frame count is what an encode produces
 - The step-to-30fps repeat count comes from `VideoEncoder::repeatFor` for both the encode and `--plan`. Do not re-derive it as `durationMs * fps / 1000`: that truncates, ignores the one-frame minimum, and disagreed with a real encode by a frame
 - `--plan` never evaluates the AST (the interpreter's `visitSaveExpr` writes files), so it only reports saves with a literal path
 - New catalog selectors go in `topLevelSelectors()` in `MacCatalog.h` - one list feeds both validation and the full catalog. Keep `formatsJson` out of `catalogFingerprint`: it holds the local ffmpeg version, and the fingerprint is a client cache key
 - `.mp4` save paths route `MacGif`/`MacTimeline` to `VideoEncoder` (ffmpeg over `platform::spawnWrite`, argv - never a shell string); max 9000 encoded video frames
+- `edit { }` reuses `GifBlockExpr` with `isEdit` set, and always takes the `MacTimeline` path: `MacGif` stores only `{surface, durationMs}` and would silently drop a clip's audio cue
+- A clip becomes one keyframe per sampled frame, so transitions, cue offsets and `--plan` need no notion of "a clip". Per-frame holds come from `MacTimeline::clipFrameHoldMs`, which rounds a running cumulative total rather than each 33.333ms frame independently - a flat integer hold plans a 3s clip as 2.7s
+- Clip audio rides the ordinary frame-cue mechanism anchored to the clip's first keyframe, so `resolvedCues()` derives its offset from `planSteps()` and lands correctly even after a transition quantized the timeline ahead of it
+- `VideoDecoder` has ffmpeg write PNG frames to a temp dir and reads them back (there is no stdout-reading spawn). An extracted audio track outlives `sample()` via a process-lifetime reaper, because `VideoEncoder` opens it later
 
 ## Code Style
 
@@ -247,8 +252,10 @@ Version lives in the `VERSION` file (single source of truth). CMake injects it a
 | `include/MacLambda.h` | Lambda/closure with tail expression support |
 | `include/MacMeme.h` | Template map, resolveTemplate, path traversal protection |
 | `include/MacGif.h` | GIF frame storage, frame limit (500 max) |
-| `include/GifLimits.h` | `MAX_GIF_FRAMES`, `MAX_VIDEO_FRAMES` constants |
+| `include/GifLimits.h` | `MAX_GIF_FRAMES`, `MAX_VIDEO_FRAMES`, `MAX_EDIT_SOURCE_FRAMES` constants |
 | `include/VideoEncoder.h` | H.264 MP4 output via ffmpeg (extension-dispatched from `save`) |
+| `include/VideoDecoder.h` | Video clip sampling via ffmpeg (`edit { clip ... }`), clip path resolution, temp-dir RAII |
+| `include/MacTimeline.h` | Keyframe timeline, `planSteps` timing walk, `clipFrameHoldMs`, source-frame cap |
 | `include/MacSound.h` | Sound bite resolution, ffprobe duration cache, `MAX_SOUND_DRIVEN_MS` |
 | `include/MacPlan.h` | `--plan` read-only AST walk (no rendering, no writes) |
 | `include/MacAnalyzer.h` | Semantic analyzer entry point |

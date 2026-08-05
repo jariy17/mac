@@ -1,0 +1,5 @@
+// A trim range is two durations separated by '..'. One dot is not a range.
+val g = edit {
+    clip "footage.mp4" 1s.2s
+};
+// expect error: Expected '..' between the trim start and end.

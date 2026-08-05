@@ -1,0 +1,5 @@
+// 'clip' needs a quoted video path - there is no default footage.
+val g = edit {
+    clip
+};
+// expect error: Expected a quoted video path after 'clip'.

@@ -127,6 +127,29 @@ to 10s); the same works on a transition. Bites resolve as a built-in name
 (`ding`), a dotted name (`acme.jingle` from `assets/sounds/acme/jingle.*`), or a
 quoted script-relative path (`sound "audio/x.wav"`).
 
+### Edit Block - Video Clips
+
+An `edit` block is a `gif` block that also takes video footage. Clips are
+sampled at 30fps, trimmed with `start..end`, captioned onto every frame, and
+mixed freely with still frames and transitions. A clip's own audio comes along
+automatically. Requires `ffmpeg` on your `PATH`.
+
+```mac
+edit loop {
+    caption "three weeks earlier" : 1s
+    --- fadeBlack 400ms ---
+    clip "footage.mp4" trim 2s..8s caption "when the build goes green"
+    --- crossfade 300ms ---
+    @dark "the end" : 1s
+} => "reaction.mp4"
+```
+
+A clip has no `: duration` - its length comes from the footage. A `caption` with
+no clip before it is a text card on a blank background. Clips sample at full
+frame rate, capped at 9000 source frames (five minutes), and going over errors
+rather than truncating. Everything is re-encoded to H.264 once, and footage above
+30fps loses frames.
+
 ### Grid Block
 
 ```
@@ -204,6 +227,7 @@ If `MAC_OUTPUT_DIR` is set, saves are redirected there and only the filename por
 | **Sizes**            | `800x600` `Size(800, 600)`                                                                                                                                                                    |
 | **Sound bites**      | `whoosh` `ding` `chime` `riser` `boom` `record_scratch` `click` `error` or `acme.jingle` / `"audio/x.wav"`                                                                                                                                                                    |
 | **Output formats**   | `.png` `.gif` `.mp4` (mp4 needs `ffmpeg`; only mp4 carries sound)                                                                                                                                                                    |
+| **Clip sources**     | `.mp4` `.mov` `.m4v` `.webm` `.mkv` `.avi` (needs `ffmpeg`; sampled at 30fps)                                                                                                                                                                    |
 
 ## Language
 

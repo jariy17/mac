@@ -401,8 +401,13 @@ namespace analyzer {
                 int kc = safeCol(p->keyword);
                 result.semanticTokens.push_back({p->keyword.line, kc,
                     static_cast<int>(kw.size()), "keyword", currentSource});
-                std::string desc = p->loop ? "Looping GIF block" : "GIF block";
-                desc += " — " + std::to_string(p->entries.size()) + " frames";
+                std::string desc = p->isEdit
+                    ? (p->loop ? "Looping edit block" : "Edit block")
+                    : (p->loop ? "Looping GIF block" : "GIF block");
+                // An edit entry counts as one entry, not one frame: a clip
+                // expands to hundreds of frames at sample time.
+                desc += " — " + std::to_string(p->entries.size())
+                    + (p->isEdit ? " entries" : " frames");
                 result.symbols.push_back({kw, "keyword", "Gif", desc, currentSource,
                     "public", "", p->keyword.line, kc, kc + static_cast<int>(kw.size())});
                 // Semantic token for 'loop' keyword
@@ -412,8 +417,19 @@ namespace analyzer {
                 }
             }
             for (auto& entry : p->entries) {
-                checkFrameType(entry.meme.get(), "gif");
+                // entry.meme is null on a clip entry and a caption card; both
+                // callees already ignore a null expression, but the contextual
+                // 'clip'/'caption' words still need their keyword tokens or the
+                // editor highlights them as plain identifiers.
+                checkFrameType(entry.meme.get(), p->isEdit ? "edit" : "gif");
                 analyzeExpr(entry.meme.get());
+                if (currentSource == "user") {
+                    for (const Token* kw : {&entry.clipToken, &entry.captionToken}) {
+                        if (kw->line <= 0) continue;
+                        result.semanticTokens.push_back({kw->line, safeCol(*kw),
+                            static_cast<int>(tokName(*kw).size()), "keyword", currentSource});
+                    }
+                }
                 analyzeSoundCue(entry.cue.get());
                 if (entry.transition) analyzeSoundCue(entry.transition->cue.get());
             }

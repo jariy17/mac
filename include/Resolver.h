@@ -159,7 +159,8 @@ namespace resolver {
         }
         MV visitGifBlockExpr(expr::GifBlockExpr<MV>* expr) override {
             for (auto& entry : expr->entries) {
-                resolveExpr(entry.meme);
+                // A clip entry or a caption card has no meme expression to resolve.
+                if (entry.meme) resolveExpr(entry.meme);
             }
             return std::monostate{};
         }

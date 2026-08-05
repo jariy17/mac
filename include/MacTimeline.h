@@ -2,7 +2,7 @@
 #define MAC_TIMELINE_H
 
 #include <algorithm>            // min, max
-#include <cmath>                // sin, cos, pow (easing curves)
+#include <cmath>                // sin, cos, pow (easing curves), llround (clip frame holds)
 #include <cstring>              // memcpy (pixel blending)
 #include <iostream>             // cerr (dropped-cue warning on GIF output)
 #include <memory>               // shared_ptr
@@ -49,6 +49,9 @@ namespace meme {
         std::vector<int> holds;                // hold durations after each keyframe (ms)
         std::vector<PendingCue> pendingCues;   // sound bites, offsets resolved at render time
         int loopCount = 0;  // 0 = infinite
+        // Source-frame ceiling. gif/grid keep the GIF limit; an edit block raises
+        // this to MAX_EDIT_SOURCE_FRAMES because it samples footage at full fps.
+        std::size_t maxSourceFrames = MAX_GIF_FRAMES;
 
         void addKeyframe(const std::shared_ptr<RenderSurface>& surface) {
             keyframes.push_back({static_cast<int>(keyframes.size()), surface});
@@ -69,6 +72,30 @@ namespace meme {
 
         void addHold(int durationMs) {
             holds.push_back(durationMs);
+        }
+
+        // Hold for frame `index` (0-based) of a clip sampled at `fps`.
+        //
+        // A clip frame lasts 1000/fps ms, which at 30fps is 33.333ms - not
+        // representable, because planSteps quantizes a hold to centiseconds
+        // (holdMs / 10). Rounding each frame independently to 33ms drifts short
+        // by 1% and compounds: a 30 second clip would plan 29.7s while the
+        // encode wrote 30s, so --plan and the mp4 would disagree by ten frames.
+        //
+        // So the hold comes from a running total instead of a per-frame rate,
+        // the same trick VideoEncoder::repeatFor uses on the way out: the
+        // cumulative centisecond mark after each frame is rounded once, and the
+        // hold is the difference between consecutive marks. At 30fps that emits
+        // 30,40,30,30,40,30... ms, which sums to exactly 1000ms per 30 frames
+        // and lands each frame on its own 30fps slot on the way through
+        // repeatFor. Static because --plan needs the identical numbers without
+        // decoding a single frame.
+        static int clipFrameHoldMs(std::size_t index, int fps) {
+            auto markCs = [fps](std::size_t frames) {
+                return static_cast<long long>(
+                    std::llround(static_cast<double>(frames) * 100.0 / fps));
+            };
+            return static_cast<int>((markCs(index + 1) - markCs(index)) * 10);
         }
 
         // Cues attach to the keyframe added most recently, same as setTransition.
@@ -176,7 +203,6 @@ namespace meme {
 
             int targetW = keyframes[0].surface->width;
             int targetH = keyframes[0].surface->height;
-            auto resized = resizedKeyframes(targetW, targetH);
 
             if (VideoEncoder::isVideoPath(path)) {
                 // Cue offsets come from the same timing walk the frames do, so
@@ -184,7 +210,7 @@ namespace meme {
                 // a time - only the offsets are computed up front.
                 auto cues = resolvedCues();
                 return VideoEncoder::encode([&](auto emit) {
-                    emitFrames(resized, targetW, targetH,
+                    emitFrames(targetW, targetH,
                                [&](const std::vector<unsigned char>& pixels, int delayCs) {
                         emit(pixels.data(), pixels.size(), delayCs);
                     });
@@ -201,7 +227,7 @@ namespace meme {
             }
 
             GifEncoder enc(path, targetW, targetH);
-            emitFrames(resized, targetW, targetH, [&](const std::vector<unsigned char>& pixels, int delayCs) {
+            emitFrames(targetW, targetH, [&](const std::vector<unsigned char>& pixels, int delayCs) {
                 enc.addFrame(pixels.data(), delayCs);
             });
             enc.finish();
@@ -214,8 +240,7 @@ namespace meme {
 
             int targetW = keyframes[0].surface->width;
             int targetH = keyframes[0].surface->height;
-            auto resized = resizedKeyframes(targetW, targetH);
-            emitFrames(resized, targetW, targetH, [&](const std::vector<unsigned char>& pixels, int delayCs) {
+            emitFrames(targetW, targetH, [&](const std::vector<unsigned char>& pixels, int delayCs) {
                 output.push_back({pixels, targetW, targetH, delayCs});
             });
 
@@ -229,36 +254,47 @@ namespace meme {
     private:
         // Renders what planSteps described. The timing lives there so --plan and
         // the encoders cannot drift apart.
+        //
+        // Frames are resized to target on the way past, one at a time, rather
+        // than materializing a whole second resized copy of every keyframe up
+        // front. An edit block holds thousands of decoded clip frames resident
+        // already; a pre-resized parallel array would double that and OOM a clip
+        // that is within the documented 9000-frame cap. A hold reuses the
+        // keyframe's own pixels when no resize is needed; only a transition and
+        // an actual resize allocate, and both are transient per step.
         template <typename Emit>
-        void emitFrames(const std::vector<std::vector<unsigned char>>& resized,
-                        int targetW,
-                        int targetH,
-                        Emit emit) const {
+        void emitFrames(int targetW, int targetH, Emit emit) const {
             std::size_t emittedFrames = 0;
+            auto atTarget = [&](std::size_t i) {
+                return resizeToTarget(keyframes[i].surface->pixels,
+                                      keyframes[i].surface->width,
+                                      keyframes[i].surface->height,
+                                      targetW, targetH);
+            };
             for (const auto& step : planSteps()) {
-                if (emittedFrames >= MAX_GIF_FRAMES) {
-                    throw std::runtime_error("GIF frame limit exceeded (max " + std::to_string(MAX_GIF_FRAMES) + " frames).");
+                if (emittedFrames >= maxSourceFrames) {
+                    // An edit block is mp4-only, so naming the GIF limit there
+                    // would point at the wrong ceiling.
+                    throw std::runtime_error(
+                        std::string(maxSourceFrames == MAX_GIF_FRAMES ? "GIF frame" : "Frame")
+                        + " limit exceeded (max " + std::to_string(maxSourceFrames) + " frames).");
                 }
                 if (step.isTransition) {
-                    emit(renderTransitionFrame(resized[step.fromIndex], resized[step.toIndex],
+                    emit(renderTransitionFrame(atTarget(step.fromIndex), atTarget(step.toIndex),
                                                targetW, targetH, step.t, step.type),
                          step.delayCs);
                 } else {
-                    emit(resized[step.fromIndex], step.delayCs);
+                    // The common edit-block case: a clip frame already at target
+                    // size is emitted from its own buffer, so nothing is copied.
+                    const auto& surface = *keyframes[step.fromIndex].surface;
+                    if (surface.width == targetW && surface.height == targetH) {
+                        emit(surface.pixels, step.delayCs);
+                    } else {
+                        emit(atTarget(step.fromIndex), step.delayCs);
+                    }
                 }
                 emittedFrames++;
             }
-        }
-
-        std::vector<std::vector<unsigned char>> resizedKeyframes(int targetW, int targetH) const {
-            std::vector<std::vector<unsigned char>> resized(keyframes.size());
-            for (size_t i = 0; i < keyframes.size(); i++) {
-                resized[i] = resizeToTarget(keyframes[i].surface->pixels,
-                                            keyframes[i].surface->width,
-                                            keyframes[i].surface->height,
-                                            targetW, targetH);
-            }
-            return resized;
         }
 
         static std::vector<unsigned char> resizeToTarget(

@@ -1,0 +1,6 @@
+// A trim that ends before it starts would sample zero frames. Reject it at
+// parse time rather than encoding an empty video.
+val g = edit {
+    clip "footage.mp4" trim 8s..2s
+};
+// expect error: A clip trim must end after it starts.
