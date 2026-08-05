@@ -353,16 +353,30 @@ namespace expr {
             std::shared_ptr<Cue> durationCue; // set by '--- crossfade sound whoosh ---'
         };
         struct Entry {
-            shared_ptr<Expr<T>> meme;
-            double durationMs;
+            shared_ptr<Expr<T>> meme;   // null on a clip entry or a caption card
+            double durationMs = 0;      // initialized so a default-constructed Entry is safe
             std::shared_ptr<Transition> transition; // transition to NEXT frame, nullptr if none
             std::shared_ptr<Cue> cue;         // nullptr if none
             // ': sound narration.wav' - the bite whose length is the hold. Usually
             // the same Cue as `cue`; ': sound narration sound ding' splits them.
             std::shared_ptr<Cue> durationCue;
+            // --- edit-block fields. Every Entry is default-constructed and
+            // field-assigned in Parser::gifBlock, so adding a field here needs
+            // no change at the construction sites. ---
+            // 'clip "footage.mp4"' - non-empty only on a clip entry, where
+            // `meme` is null. A null `meme` with an empty clipPath is a
+            // standalone 'caption' text card.
+            std::string clipPath;
+            Token clipToken;          // the contextual 'clip' identifier, for error anchoring
+            double trimStartMs = 0;   // 0 = from the first frame of the footage
+            double trimEndMs = -1;    // -1 = through the last frame
+            std::string caption;      // drawn onto every sampled frame of this entry
+            Token captionToken;       // the contextual 'caption' identifier
         };
-        GifBlockExpr(Token keyword, bool loop, std::vector<Entry> entries, Token loopToken = Token())
-            : keyword(keyword), loop(loop), entries(std::move(entries)), loopToken(loopToken) {}
+        GifBlockExpr(Token keyword, bool loop, std::vector<Entry> entries,
+                     Token loopToken = Token(), bool isEdit = false)
+            : keyword(keyword), loop(loop), entries(std::move(entries)),
+              loopToken(loopToken), isEdit(isEdit) {}
         T visit(shared_ptr<Visitor<T>> visitor) override {
             return visitor->visitGifBlockExpr(this);
         }
@@ -370,6 +384,9 @@ namespace expr {
         bool loop;
         std::vector<Entry> entries;
         Token loopToken;
+        // An 'edit' block, not a 'gif' block: clip entries are allowed and the
+        // source-frame cap is MAX_EDIT_SOURCE_FRAMES rather than MAX_GIF_FRAMES.
+        bool isEdit;
     };
 
     // match expr { pattern -> result, ... }

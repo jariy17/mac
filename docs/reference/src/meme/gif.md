@@ -344,6 +344,7 @@ To hold for one bite's length while playing a different one, give both:
 
 ## See Also
 
+- [Video Clips](./edit.md) -- `edit { }`, the same block with video footage
 - [Saving Output](./save.md)
 - [Grid Layout](./grid.md) -- grid frames in GIFs
 - [Effects](./effects.md)

@@ -1,0 +1,6 @@
+// A clip that does not resolve is a runtime error naming the path. Rendering an
+// empty video instead would look like the script worked.
+val e = edit {
+    clip "no_such_footage.mp4"
+};
+// expect runtime error: clip "no_such_footage.mp4" - file not found

@@ -1,0 +1,7 @@
+// A video clip belongs to an edit block. A gif block renders stills only, so
+// accepting 'clip' there would silently drop the footage.
+val g = gif {
+    clip "footage.mp4"
+    @blank 32x32 "b" : 200ms
+};
+// expect error: 'clip' is only allowed inside an 'edit' block.

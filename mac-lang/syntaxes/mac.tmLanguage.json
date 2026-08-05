@@ -101,7 +101,7 @@
     },
     "block-keywords": {
       "name": "keyword.control.block.mac",
-      "match": "\\b(gif|grid|loop)\\b(?=\\s+[{\\w\\d])"
+      "match": "\\b(edit|gif|grid|loop)\\b(?=\\s+[{\\w\\d])"
     },
     "sound-cue": {
       "comment": "sound cue on a gif frame or transition: sound ding, sound acme.jingle, sound \"a.wav\". A quoted path is left to #strings, which runs first.",

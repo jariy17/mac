@@ -160,6 +160,29 @@ namespace meme {
                                   pixels.data(), width * 4) != 0;
         }
 
+        // Draw a meme caption across the lower half of already-decoded RGBA
+        // frames, in place. Public because an edit block's clip frames never go
+        // through renderInternal - they arrive from ffmpeg already rendered and
+        // only need text on top. Bottom-aligned over the lower half is the
+        // sitcom-caption look, and it is the same region/align pair
+        // renderInternal uses for bottomText.
+        static void captionFrames(const std::vector<std::shared_ptr<RenderSurface>>& frames,
+                                  const std::string& text,
+                                  const TextStyle& style = TextStyle{}) {
+            if (text.empty()) return;
+            auto& chain = fontChain();
+            stbtt_fontinfo fontInfo = chain[0].info;
+            // One cache for the whole clip: the text and the geometry are
+            // identical on every frame, so N wrap+measure passes collapse to one.
+            TextLayoutCache textLayoutCache;
+            for (const auto& frame : frames) {
+                if (!frame || frame->width <= 0 || frame->height <= 0) continue;
+                drawMemeText(frame->pixels, frame->width, frame->height, fontInfo, text,
+                             frame->height / 2, frame->height / 2,
+                             style, textLayoutCache, 1);
+            }
+        }
+
         // Assets directory — try binary-relative first, then cwd-relative
         static std::string getAssetsDir() {
             auto binDir = meme::MacMeme::binaryDir();

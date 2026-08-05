@@ -23,6 +23,7 @@
 - [Effects](./meme/effects.md)
 - [Grid Layout](./meme/grid.md)
 - [GIF Animation](./meme/gif.md)
+- [Video Clips](./meme/edit.md)
 - [Saving Output](./meme/save.md)
 
 # Standard Library

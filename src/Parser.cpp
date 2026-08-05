@@ -555,21 +555,22 @@ shared_ptr<Expr<T>> Parser::primary() {
         return make_shared<expr::LambdaExpr<T>>(param, std::vector<Token>{param}, stmts);
     }
 
-    // Contextual keyword blocks: gif, timeline, grid — must check BEFORE generic identifier
+    // Contextual keyword blocks: gif, timeline, grid, edit — must check BEFORE generic identifier
     if (peek().type == TokenType::IDENTIFIER) {
         auto* s = std::get_if<std::string>(&peek().lexeme);
-        if (s && (*s == "gif" || *s == "grid")) {
+        if (s && (*s == "gif" || *s == "grid" || *s == "edit")) {
             if (current + 1 < tokens.size()) {
                 auto nextType = tokens[current + 1].type;
                 auto* nextStr = std::get_if<std::string>(&tokens[current + 1].lexeme);
                 bool isBlock = (nextType == TokenType::LEFT_BRACE) ||
                     (nextStr && *nextStr == "loop") ||
-                    (nextType == TokenType::NUMBER) ||
+                    (*s != "edit" && nextType == TokenType::NUMBER) ||
                     (*s == "grid" && (nextType == TokenType::IDENTIFIER || nextType == TokenType::SPREAD));
                 if (isBlock) {
                     advance();
                     if (*s == "gif") return gifBlock<T>();
                     if (*s == "grid") return gridBlock<T>();
+                    if (*s == "edit") return gifBlock<T>(true);
                 }
             }
         }
@@ -1141,11 +1142,21 @@ shared_ptr<Expr<T>> Parser::memeLiteral() {
 }
 
 // gif [loop] { @tmpl "text" : 400ms, --- crossfade 150ms --- ... }
+//
+// With isEdit, the same body also parses an 'edit' block, which adds two entry
+// forms on top of the gif ones:
+//   clip "footage.mp4" [[trim] 2s..8s] [caption "text"] [sound whoosh]
+//   caption "text"
+// The blocks share this function because they differ only in those two arms:
+// the '---' transition arm and the '@tmpl "text" : dur' frame arm are identical,
+// and duplicating fifty lines of transition parsing to vary three error strings
+// is a worse trade than one flag.
 template <typename T>
-shared_ptr<Expr<T>> Parser::gifBlock() {
+shared_ptr<Expr<T>> Parser::gifBlock(bool isEdit) {
     Token keyword = previous();
     bool loop = false;
     Token loopToken;
+    const std::string what = isEdit ? "edit" : "gif";
 
     // Check for 'loop' keyword (contextual)
     if (peek().type == TokenType::IDENTIFIER) {
@@ -1153,7 +1164,22 @@ shared_ptr<Expr<T>> Parser::gifBlock() {
         if (s && *s == "loop") { advance(); loop = true; loopToken = previous(); }
     }
 
-    consume(TokenType::LEFT_BRACE, "Expected '{' after gif.");
+    consume(TokenType::LEFT_BRACE, "Expected '{' after " + what + ".");
+
+    // A contextual keyword inside this block: 'clip', 'caption', 'trim'. Plain
+    // identifiers everywhere else, so scripts using them as variable names work.
+    auto matchWord = [&](const char* word) {
+        if (peek().type != TokenType::IDENTIFIER) return false;
+        auto* s = std::get_if<std::string>(&peek().lexeme);
+        if (!s || *s != word) return false;
+        advance();
+        return true;
+    };
+    auto peekWord = [&](const char* word) {
+        if (peek().type != TokenType::IDENTIFIER) return false;
+        auto* s = std::get_if<std::string>(&peek().lexeme);
+        return s && *s == word;
+    };
 
     std::vector<typename expr::GifBlockExpr<T>::Entry> entries;
     while (peek().type != TokenType::RIGHT_BRACE && !isAtEnd()) {
@@ -1213,8 +1239,90 @@ shared_ptr<Expr<T>> Parser::gifBlock() {
             continue;
         }
 
+        // 'clip "path"' is an edit-only entry. Rejected here rather than left to
+        // the frame arm so the message names the real problem; the STRING lookahead
+        // keeps a variable named 'clip' usable as an ordinary gif frame.
+        if (!isEdit && peekWord("clip") && current + 1 < tokens.size() &&
+            tokens[current + 1].type == TokenType::STRING) {
+            throw ParseError(peek(), "'clip' is only allowed inside an 'edit' block.");
+        }
+
+        // 'clip' not followed by a path is a missing path, not a variable read.
+        // A COLON does mean a variable, so `clip : 200ms` still uses a frame
+        // held in a variable named clip.
+        if (isEdit && peekWord("clip") && current + 1 < tokens.size() &&
+            tokens[current + 1].type != TokenType::STRING &&
+            tokens[current + 1].type != TokenType::COLON) {
+            throw ParseError(tokens[current + 1], "Expected a quoted video path after 'clip'.");
+        }
+
+        if (isEdit && peekWord("clip") && current + 1 < tokens.size() &&
+            tokens[current + 1].type == TokenType::STRING) {
+            typename expr::GifBlockExpr<T>::Entry entry;
+            matchWord("clip");
+            entry.clipToken = previous();
+            consume(TokenType::STRING, "Expected a quoted video path after 'clip'.");
+            entry.clipPath = std::get<std::string>(previous().lexeme);
+            // Optional trim range: '2s..8s', or 'trim 2s..8s'. Two DOT tokens,
+            // because '..' is not a token today and inventing one would touch
+            // the scanner for no gain - the range is hand-parsed here, so the
+            // dots never reach the property-access arm in call().
+            bool sawTrimWord = matchWord("trim");
+            if (peek().type == TokenType::NUMBER) {
+                entry.trimStartMs = parseDuration();
+                consume(TokenType::DOT, "Expected '..' between the trim start and end.");
+                consume(TokenType::DOT, "Expected '..' between the trim start and end.");
+                entry.trimEndMs = parseDuration();
+                if (entry.trimEndMs <= entry.trimStartMs) {
+                    throw ParseError(entry.clipToken,
+                        "A clip trim must end after it starts.");
+                }
+            } else if (sawTrimWord) {
+                throw ParseError(peek(), "Expected a trim start duration after 'trim'.");
+            }
+            if (peekWord("caption")) {
+                matchWord("caption");
+                entry.captionToken = previous();
+                consume(TokenType::STRING, "Expected a quoted string after 'caption'.");
+                entry.caption = std::get<std::string>(previous().lexeme);
+            }
+            Token clipSoundKeyword = peek();
+            if (matchSoundKeyword()) {
+                entry.cue = std::make_shared<typename expr::GifBlockExpr<T>::Cue>();
+                entry.cue->soundKeyword = clipSoundKeyword;
+                entry.cue->ref = parseSoundRef();
+            }
+            entries.push_back(std::move(entry));
+            continue;
+        }
+
+        if (isEdit && peekWord("caption") && current + 1 < tokens.size() &&
+            tokens[current + 1].type != TokenType::STRING &&
+            tokens[current + 1].type != TokenType::COLON) {
+            throw ParseError(tokens[current + 1], "Expected a quoted string after 'caption'.");
+        }
+
+        // A standalone 'caption "text"' is a text card on a blank background.
+        if (isEdit && peekWord("caption") && current + 1 < tokens.size() &&
+            tokens[current + 1].type == TokenType::STRING) {
+            typename expr::GifBlockExpr<T>::Entry entry;
+            matchWord("caption");
+            entry.captionToken = previous();
+            consume(TokenType::STRING, "Expected a quoted string after 'caption'.");
+            entry.caption = std::get<std::string>(previous().lexeme);
+            if (match(TokenType::COLON)) entry.durationMs = parseDuration();
+            Token cardSoundKeyword = peek();
+            if (matchSoundKeyword()) {
+                entry.cue = std::make_shared<typename expr::GifBlockExpr<T>::Cue>();
+                entry.cue->soundKeyword = cardSoundKeyword;
+                entry.cue->ref = parseSoundRef();
+            }
+            entries.push_back(std::move(entry));
+            continue;
+        }
+
         auto meme = expression<T>();
-        consume(TokenType::COLON, "Expected ':' after meme in gif frame.");
+        consume(TokenType::COLON, "Expected ':' after meme in " + what + " frame.");
         // The duration slot takes a number or 'sound <ref>', where the frame
         // holds exactly as long as the bite.
         double ms = 0;
@@ -1238,11 +1346,17 @@ shared_ptr<Expr<T>> Parser::gifBlock() {
             cue->soundKeyword = soundKeyword;
             cue->ref = parseSoundRef();
         }
-        entries.push_back({meme, ms, nullptr, cue, durationCue});
+        typename expr::GifBlockExpr<T>::Entry entry;
+        entry.meme = meme;
+        entry.durationMs = ms;
+        entry.cue = cue;
+        entry.durationCue = durationCue;
+        entries.push_back(std::move(entry));
     }
-    consume(TokenType::RIGHT_BRACE, "Expected '}' after gif block.");
+    consume(TokenType::RIGHT_BRACE, "Expected '}' after " + what + " block.");
 
-    return make_shared<expr::GifBlockExpr<T>>(keyword, loop, std::move(entries), loopToken);
+    return make_shared<expr::GifBlockExpr<T>>(keyword, loop, std::move(entries),
+                                              loopToken, isEdit);
 }
 
 // grid [NxM] { entries } | grid [NxM] expr
@@ -1481,7 +1595,7 @@ template shared_ptr<Expr<MV>> Parser::saveExpr<MV>();
 template shared_ptr<Expr<MV>> Parser::pipe<MV>();
 template shared_ptr<Expr<MV>> Parser::expression<MV>();
 template shared_ptr<Expr<MV>> Parser::memeLiteral<MV>();
-template shared_ptr<Expr<MV>> Parser::gifBlock<MV>();
+template shared_ptr<Expr<MV>> Parser::gifBlock<MV>(bool);
 template shared_ptr<Expr<MV>> Parser::gridBlock<MV>();
 template shared_ptr<Expr<MV>> Parser::matchExpression<MV>();
 template shared_ptr<stmt::Stmt<MV>> Parser::enumDeclaration<MV>();

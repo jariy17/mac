@@ -18,6 +18,8 @@
 #include "MacMap.h"             // collection::MacMap (map values)
 #include "MacMeme.h"            // meme::MacMeme (meme template rendering)
 #include "MacGif.h"             // meme::MacGif (GIF animation)
+#include "GifLimits.h"          // meme::MAX_EDIT_SOURCE_FRAMES (edit block frame cap)
+#include "VideoDecoder.h"       // meme::VideoDecoder (clip sampling for edit blocks)
 #include "RenderSurface.h"      // meme::RenderSurface (pixel buffer)
 #include "NativeRegistry.h"     // native_registry::all() (builtin function defs)
 #include "MacEnum.h"            // enumeration::MacEnum, MacEnumDef (enum values)
@@ -818,29 +820,179 @@ namespace interpreter {
             }
         }
 
+        // Hold for a standalone `caption "text"` card that named no duration.
+        static constexpr int CAPTION_CARD_MS = 2000;
+
+        // A standalone caption card whose surface is not built yet.
+        struct PendingCard {
+            std::size_t keyframeIndex;
+            std::string text;
+            token::Token token;   // the 'caption' keyword, for error anchoring
+        };
+
+        // Fill in the placeholder surfaces left by standalone caption cards, now
+        // that the rest of the timeline has established a size. The card itself
+        // is not hand-rolled: it is @blank at that size with the text as center
+        // text, so it picks up the same layout, wrapping and auto-shrink every
+        // other meme gets for free.
+        void renderCaptionCards(meme::MacTimeline& tl,
+                                const std::vector<PendingCard>& cards) {
+            if (cards.empty()) return;
+            int w = 0, h = 0;
+            for (auto& frame : tl.keyframes) {
+                if (frame.surface && frame.surface->width > 0) {
+                    w = frame.surface->width;
+                    h = frame.surface->height;
+                    break;
+                }
+            }
+            // A block of nothing but caption cards has no footage to match, so
+            // fall back to the square the rest of mac defaults to.
+            if (w <= 0 || h <= 0) { w = 480; h = 480; }
+            for (auto& card : cards) {
+                try {
+                    tl.keyframes[card.keyframeIndex].surface =
+                        meme::MemeRenderer::renderSurface(
+                            meme::MacMeme::resolveTemplate("blank"), "", "", card.text, w, h);
+                } catch (const std::runtime_error& error) {
+                    throw errors::RuntimeError(card.token, error.what());
+                }
+            }
+        }
+
+        // Sample one `clip "footage.mp4"` entry into keyframes on `tl`.
+        //
+        // Every sampled frame becomes its own keyframe holding one frame's worth
+        // of time, so a clip flows through exactly the same planSteps walk a
+        // still does - transitions into and out of it, cue offsets, and --plan
+        // all keep working without a second notion of "a frame".
+        void addClipEntry(meme::MacTimeline& tl,
+                          const typename expr::GifBlockExpr<MacValue>::Entry& entry,
+                          std::size_t& sourceFrames,
+                          std::size_t& residentBytes) {
+            if (!meme::VideoDecoder::isVideoSource(entry.clipPath)) {
+                // Checked before resolving: resolveClip goes through
+                // MacMeme::resolveTemplate, which consults the built-in template
+                // map first, so `clip "dark"` would otherwise quietly resolve to
+                // a PNG and fail deeper in with a worse message.
+                throw errors::RuntimeError(entry.clipToken,
+                    "clip \"" + entry.clipPath + "\" is not a video mac can read. "
+                    "Supported: mp4, mov, m4v, webm, mkv, avi.");
+            }
+            meme::VideoDecoder::SampledClip sampled;
+            try {
+                auto resolved = meme::VideoDecoder::resolveClip(entry.clipPath);
+                // The cap is per BLOCK, not per clip, so it is checked against
+                // the running total here rather than left to sample()'s own
+                // budget. Doing it the other way round would name the remaining
+                // budget as if it were the limit ("limit 1500" for a 9000 cap),
+                // which sends the reader looking for a constant that does not
+                // exist. sample() keeps its budget as a backstop.
+                std::size_t frames = meme::VideoDecoder::frameCount(
+                    resolved, entry.trimStartMs, entry.trimEndMs,
+                    meme::VideoEncoder::VIDEO_FPS);
+                if (sourceFrames + frames > meme::MAX_EDIT_SOURCE_FRAMES) {
+                    throw std::runtime_error("clip \"" + entry.clipPath + "\" would sample " +
+                        std::to_string(frames) + " frames at " +
+                        std::to_string(meme::VideoEncoder::VIDEO_FPS) + "fps, putting this " +
+                        "edit block at " + std::to_string(sourceFrames + frames) +
+                        " of a " + std::to_string(meme::MAX_EDIT_SOURCE_FRAMES) +
+                        " frame limit. Trim it shorter - mac will not silently drop frames.");
+                }
+                // The frame cap does not bound memory: all sampled frames stay
+                // resident (transitions and captioning need random access), so a
+                // large-resolution clip within the frame limit can still OOM the
+                // host. Bounded here, before decoding, against the same running
+                // block total. Errors clearly rather than being OOM-killed.
+                std::size_t clipBytes = meme::VideoDecoder::residentBytes(resolved, frames);
+                if (clipBytes > 0 &&
+                    residentBytes + clipBytes > meme::MAX_EDIT_RESIDENT_BYTES) {
+                    throw std::runtime_error("clip \"" + entry.clipPath + "\" would hold " +
+                        std::to_string(clipBytes / (1024 * 1024)) + " MB of frames in memory, "
+                        "putting this edit block over its " +
+                        std::to_string(meme::MAX_EDIT_RESIDENT_BYTES / (1024 * 1024)) +
+                        " MB limit. Trim it shorter or use a lower-resolution source.");
+                }
+                residentBytes += clipBytes;
+                sampled = meme::VideoDecoder::sample(
+                    resolved, entry.trimStartMs, entry.trimEndMs,
+                    meme::VideoEncoder::VIDEO_FPS, frames);
+            } catch (const std::runtime_error& error) {
+                throw errors::RuntimeError(entry.clipToken, error.what());
+            }
+            sourceFrames += sampled.frames.size();
+
+            // Captions are burned in before the frames become keyframes, so a
+            // transition crossfading out of a captioned clip crossfades the
+            // caption with it rather than popping it off a frame early.
+            if (!entry.caption.empty()) {
+                meme::MemeRenderer::captionFrames(sampled.frames, entry.caption);
+            }
+
+            for (std::size_t i = 0; i < sampled.frames.size(); i++) {
+                tl.addKeyframe(sampled.frames[i]);
+                tl.addHold(meme::MacTimeline::clipFrameHoldMs(
+                    i, meme::VideoEncoder::VIDEO_FPS));
+                if (i == 0) {
+                    // Both the clip's own audio and an explicit `sound` ride the
+                    // ordinary frame-cue mechanism anchored to the clip's FIRST
+                    // keyframe. That is the whole point: resolvedCues() derives
+                    // the offset by walking planSteps, so the audio lands where
+                    // the picture does even when an earlier transition quantized
+                    // to 15fps and shortened the timeline ahead of it. Computing
+                    // "clip start = sum of declared durations" would drift.
+                    if (!sampled.audioPath.empty()) tl.addFrameCue(sampled.audioPath);
+                    if (entry.cue) tl.addFrameCue(resolveCuePath(*entry.cue));
+                }
+            }
+        }
+
         MacValue visitGifBlockExpr(expr::GifBlockExpr<MacValue>* expr) override {
             // Any transition OR any cue routes through MacTimeline: MacGif stores
             // only {surface, durationMs}, so cues on that path would be silently
             // dropped. A cue-only timeline emits one frame per keyframe, exactly
-            // as MacGif::save would.
-            bool needsTimeline = false;
+            // as MacGif::save would. An edit block is unconditionally a timeline:
+            // a clip carries its own audio as a cue, which MacGif would drop.
+            bool needsTimeline = expr->isEdit;
             for (auto& entry : expr->entries) {
                 if (entry.transition || entry.cue) { needsTimeline = true; break; }
             }
 
             if (needsTimeline) {
                 auto rawTl = std::make_shared<meme::MacTimeline>();
+                // A clip samples at the full 30fps, so its source frames are its
+                // output frames and 500 would cap one clip at 16 seconds.
+                if (expr->isEdit) rawTl->maxSourceFrames = meme::MAX_EDIT_SOURCE_FRAMES;
+                std::size_t clipFrames = 0;
+                std::size_t clipBytes = 0;
+                // A standalone caption card has no size of its own. It is sized
+                // to the footage it sits between, which is not known until every
+                // clip and still has been placed - so the card keyframes are
+                // filled in after the loop.
+                std::vector<PendingCard> pendingCards;
                 for (auto& entry : expr->entries) {
-                    auto meme = evaluate(entry.meme);
-                    // A sound-driven hold is known before rendering: probe the
-                    // bite and use its length.
-                    int holdMs = static_cast<int>(entry.durationMs);
-                    if (entry.durationCue) {
-                        holdMs = drivenDuration(*entry.durationCue);
+                    if (!entry.clipPath.empty()) {
+                        addClipEntry(*rawTl, entry, clipFrames, clipBytes);
+                    } else if (!entry.meme) {
+                        rawTl->addKeyframe(std::make_shared<meme::RenderSurface>());
+                        pendingCards.push_back({rawTl->keyframes.size() - 1,
+                                                entry.caption, entry.captionToken});
+                        int holdMs = static_cast<int>(entry.durationMs);
+                        if (entry.durationCue) holdMs = drivenDuration(*entry.durationCue);
+                        rawTl->addHold(holdMs > 0 ? holdMs : CAPTION_CARD_MS);
+                        if (entry.cue) rawTl->addFrameCue(resolveCuePath(*entry.cue));
+                    } else {
+                        auto meme = evaluate(entry.meme);
+                        // A sound-driven hold is known before rendering: probe the
+                        // bite and use its length.
+                        int holdMs = static_cast<int>(entry.durationMs);
+                        if (entry.durationCue) {
+                            holdMs = drivenDuration(*entry.durationCue);
+                        }
+                        rawTl->addKeyframe(callable::getRenderSurface(meme));
+                        rawTl->addHold(holdMs);
+                        if (entry.cue) rawTl->addFrameCue(resolveCuePath(*entry.cue));
                     }
-                    rawTl->addKeyframe(callable::getRenderSurface(meme));
-                    rawTl->addHold(holdMs);
-                    if (entry.cue) rawTl->addFrameCue(resolveCuePath(*entry.cue));
                     if (entry.transition) {
                         std::string easing = entry.transition->easing.empty()
                             ? "linear" : entry.transition->easing;
@@ -848,12 +1000,16 @@ namespace interpreter {
                         if (entry.transition->durationCue) {
                             transMs = drivenDuration(*entry.transition->durationCue);
                         }
+                        // Attaches to the last keyframe added, which for a clip
+                        // is its final frame - so the transition runs from the
+                        // end of the clip into whatever follows.
                         rawTl->setTransition(transMs, entry.transition->type, easing);
                         if (entry.transition->cue) {
                             rawTl->addTransitionCue(resolveCuePath(*entry.transition->cue));
                         }
                     }
                 }
+                renderCaptionCards(*rawTl, pendingCards);
                 if (expr->loop) rawTl->setLoop(0);
 
                 auto gifClass = env->get(token::Token(token::TokenType::IDENTIFIER,
@@ -866,13 +1022,20 @@ namespace interpreter {
                 inst->set(tlTok, MacValue(rawTl));
                 token::Token tlFcTok(token::TokenType::IDENTIFIER,
                     token::TokenValue(std::string("frameCount")), 0);
-                inst->set(tlFcTok, MacValue(static_cast<double>(expr->entries.size())));
+                // Keyframes, not entries: one clip entry is hundreds of frames,
+                // so reporting the entry count would be a lie on an edit block.
+                inst->set(tlFcTok, MacValue(static_cast<double>(rawTl->keyframes.size())));
                 return gif;
             }
 
             auto rawGif = std::make_shared<meme::MacGif>();
             try {
                 for (auto& entry : expr->entries) {
+                    // Unreachable for clip entries and caption cards: both only
+                    // occur in an edit block, and isEdit forces the timeline path
+                    // above. Kept because `meme` is nullable and MacGif has no
+                    // way to represent either one.
+                    if (!entry.meme) continue;
                     auto meme = evaluate(entry.meme);
                     int durationMs = static_cast<int>(entry.durationMs);
                     rawGif->addFrame(callable::getRenderSurface(meme), durationMs);

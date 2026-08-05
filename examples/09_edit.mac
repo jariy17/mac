@@ -1,0 +1,91 @@
+// 09 - Video Clips
+// An `edit` block is a `gif` block that also takes video footage: clips are
+// sampled into frames at 30fps, trimmed, captioned, and mixed with still meme
+// frames and transitions. Requires ffmpeg on your PATH.
+//
+// The `clip` sections below are commented out because this repo ships no
+// footage. To run them, drop a video next to this file as `footage.mp4` - or
+// make one with:
+//
+//     ffmpeg -f lavfi -i testsrc=size=480x480:rate=30:duration=5 \
+//            -f lavfi -i sine=frequency=440:duration=5 \
+//            -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest footage.mp4
+//
+// ...then uncomment each block and re-run.
+
+// ── Caption cards ────────────────────────────────────────
+
+// A `caption` with no clip in front of it is a text card on a blank
+// background. It takes an optional `: duration` and defaults to 2s.
+// Cards and stills interleave freely, and everything a gif block can do
+// - transitions, easing, sound cues - an edit block can do too.
+edit {
+    caption "three weeks earlier" : 1s
+    --- fadeBlack 400ms ---
+    @dark 480x480 "the incident" : 1s
+    --- crossfade 400ms easeInOut sound whoosh ---
+    caption "and that is how the build broke" : 2s
+} => "cards.mp4";
+
+// ── Clips ────────────────────────────────────────────────
+
+// A clip has no `: duration` slot - its length comes from the footage.
+//
+//     edit {
+//         clip "footage.mp4"
+//     } => "cut.mp4";
+
+// Two dots between two durations trim it. `trim` is optional and reads
+// better in longer scripts; `clip "x.mp4" 2s..4s` is the same thing.
+//
+//     edit {
+//         clip "footage.mp4" trim 2s..4s
+//     } => "trimmed.mp4";
+
+// ── Captions on clips ────────────────────────────────────
+
+// `caption` after a clip burns the text onto EVERY sampled frame of that
+// clip, bottom-aligned over the lower half - the sitcom-subtitle look.
+//
+//     edit {
+//         clip "footage.mp4" 0ms..2s caption "it compiles"
+//     } => "captioned.mp4";
+
+// ── Audio ────────────────────────────────────────────────
+
+// A clip's own audio comes along automatically, aligned to where the clip
+// starts on the timeline. Nothing is needed to opt in. A `sound <bite>`
+// after the clip layers on top of it rather than replacing it.
+//
+//     edit {
+//         clip "footage.mp4" 0ms..2s caption "boom" sound boom
+//     } => "layered.mp4";
+//
+// Audio only survives to .mp4. Saving as .gif warns and drops it, which
+// keeps `=> "x.gif"` usable as a quick silent preview.
+
+// ── Clips, stills and transitions together ───────────────
+
+// Clips and stills mix in one block. A transition written after a clip
+// runs from the clip's LAST frame into whatever follows.
+//
+//     edit loop {
+//         @dark 480x480 "before" : 800ms
+//         --- wipe 400ms easeInOut ---
+//         clip "footage.mp4" 0ms..2s caption "after"
+//         --- crossfade 300ms ---
+//         caption "subscribe" : 1s
+//     } => "before_after.mp4";
+
+// ── Limits, honestly ─────────────────────────────────────
+
+// Clips sample at the full 30fps, so their source frames ARE their output
+// frames and the cap is 9000 of them - five minutes. Going over errors with
+// the real counts rather than silently truncating. Footage above 30fps is
+// sampled down, and every clip is re-encoded to H.264 once, so this is a
+// meme compiler and not a mastering tool.
+//
+// `mac --plan file.mac` reports a clip's real frame count and duration
+// without decoding a frame: it probes the length with ffprobe and walks the
+// same timing code the encode does.
+print "Edit examples saved to output/";

@@ -1,0 +1,46 @@
+// edit block syntax that needs no footage on disk.
+//
+// The clip-bearing grammar (paths, trim ranges, clip captions, clips mixed with
+// stills and transitions) is exercised in tests/integration/edit_clips.sh
+// instead: a clip entry is decoded the moment the block is evaluated, so those
+// forms need real video files and ffmpeg, and this runner has neither to give
+// them. What is left here is the part that is genuinely footage-free.
+
+// A standalone 'caption' is a text card on a blank background, no clip involved
+val a = edit {
+    caption "when the build goes green"
+    caption "and then it does not" : 500ms
+};
+print type(a);                  // expect: instance
+print a.frameCount;             // expect: 2
+
+// Still frames and transitions behave in an edit block exactly as in a gif
+val b = edit loop {
+    @blank 32x32 "intro" : 400ms
+    --- crossfade 200ms easeOut ---
+    @blank 32x32 "outro" : 400ms
+};
+print type(b);                  // expect: instance
+print b.frameCount;             // expect: 2
+
+// Cards and stills interleave, and a card takes a sound cue like any frame
+val c = edit {
+    @blank 32x32 "still" : 200ms
+    caption "card" : 300ms sound boom
+};
+print type(c);                  // expect: instance
+
+// edit, clip, caption and trim are contextual - still usable as identifiers
+var edit = 1;
+var clip = 2;
+var caption = 3;
+var trim = 4;
+print edit + clip + caption + trim;   // expect: 10
+
+// ...including a variable named 'clip' used as an ordinary still frame, which
+// the ':' after it distinguishes from a clip entry
+val frame = @blank 32x32 "held";
+val e = edit { frame : 100ms  frame : 100ms };
+print type(e);                   // expect: instance
+
+print "edit clips ok";           // expect: edit clips ok

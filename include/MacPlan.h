@@ -8,11 +8,12 @@
 #include <vector>               // vector (outputs, warnings)
 #include "Expr.h"               // expr::Expr<T>, SaveExpr, GifBlockExpr, MemeLiteralExpr
 #include "Stmt.h"               // stmt::Stmt<T>, all statement subclasses (the walk)
-#include "GifLimits.h"          // meme::MAX_GIF_FRAMES, MAX_VIDEO_FRAMES
+#include "GifLimits.h"          // meme::MAX_GIF_FRAMES, MAX_VIDEO_FRAMES, MAX_EDIT_SOURCE_FRAMES
 #include "MacMeme.h"            // meme::MacMeme (resolveTemplate, scriptDir)
 #include "MacSound.h"           // meme::MacSound (resolveSound, durationMs)
 #include "MacTimeline.h"        // meme::MacTimeline (planSteps - the real timing walk)
 #include "MacValue.h"           // value::MacValue (MV type alias)
+#include "VideoDecoder.h"       // meme::VideoDecoder (clip duration/audio probes, read-only)
 #include "VideoEncoder.h"       // meme::VideoEncoder (isVideoPath, VIDEO_FPS, ffmpeg probe)
 #include "nlohmann/json.hpp"    // nlohmann::json (plan output)
 
@@ -108,6 +109,7 @@ namespace plan {
                 // bite name is a typo whether or not this block reaches a file.
                 for (auto& entry : p->entries) {
                     walkExpr(entry.meme.get());
+                    checkClip(entry);
                     checkCue(entry.cue.get());
                     if (entry.transition) checkCue(entry.transition->cue.get());
                 }
@@ -190,6 +192,23 @@ namespace plan {
             if (!std::filesystem::exists(resolved)) note(missing, *name);
         }
 
+        // A clip mac cannot place is a missing asset, same as a template or a
+        // bite. Reported even for a block that is never saved, because a typo'd
+        // path is a typo either way.
+        void checkClip(const typename expr::GifBlockExpr<MV>::Entry& entry) {
+            if (entry.clipPath.empty()) return;
+            if (!meme::VideoDecoder::isVideoSource(entry.clipPath)) {
+                note(warnings, "clip \"" + entry.clipPath +
+                    "\" is not a video mac can read (mp4, mov, m4v, webm, mkv, avi).");
+                return;
+            }
+            try {
+                meme::VideoDecoder::resolveClip(entry.clipPath);
+            } catch (const std::exception&) {
+                note(missing, "clip " + entry.clipPath);
+            }
+        }
+
         void checkCue(expr::GifBlockExpr<MV>::Cue* cue) {
             if (!cue) return;
             auto* name = std::get_if<std::string>(&cue->ref.lexeme);
@@ -250,8 +269,41 @@ namespace plan {
             meme::MacTimeline timeline;
             int cues = 0;
             bool durationKnown = true;
+            // Names whichever probe failed, so the warning points at the real
+            // cause instead of blaming a sound cue for an unreadable clip.
+            std::string unknownWhy = "a sound-driven duration";
+
+            if (gif.isEdit) timeline.maxSourceFrames = meme::MAX_EDIT_SOURCE_FRAMES;
 
             for (auto& gifEntry : gif.entries) {
+                if (!gifEntry.clipPath.empty()) {
+                    // A clip is not one keyframe: it is one per sampled frame,
+                    // built with the same holds the interpreter uses, so --plan
+                    // reports the frame count an encode produces without
+                    // decoding a single frame. Only the length needs ffprobe.
+                    int frameCount = clipFrameCount(gifEntry);
+                    if (frameCount < 0) {
+                        durationKnown = false;
+                        unknownWhy = "the length of clip \"" + gifEntry.clipPath + "\"";
+                        // Still contributes one keyframe so a following
+                        // transition attaches to something.
+                        timeline.addKeyframe(std::make_shared<meme::RenderSurface>());
+                        timeline.addHold(0);
+                    } else {
+                        for (int i = 0; i < frameCount; i++) {
+                            timeline.addKeyframe(std::make_shared<meme::RenderSurface>());
+                            timeline.addHold(meme::MacTimeline::clipFrameHoldMs(
+                                static_cast<std::size_t>(i), meme::VideoEncoder::VIDEO_FPS));
+                        }
+                    }
+                    // A clip with an audio track registers its own cue at the
+                    // clip start, on top of any explicit 'sound'. Probing that
+                    // is read-only - the extraction only happens on a render.
+                    if (clipHasAudio(gifEntry)) cues++;
+                    if (gifEntry.cue) cues++;
+                    if (gifEntry.transition) countTransition(timeline, gifEntry, cues, durationKnown);
+                    continue;
+                }
                 // A surface is never rendered - planSteps only reads holds,
                 // transitions and loopCount, so an empty keyframe is enough.
                 timeline.addKeyframe(std::make_shared<meme::RenderSurface>());
@@ -261,19 +313,13 @@ namespace plan {
                     if (probed < 0) durationKnown = false;
                     else holdMs = std::min(probed, meme::MacSound::MAX_SOUND_DRIVEN_MS);
                 }
+                // A standalone caption card that named no duration gets the
+                // interpreter's default rather than planSteps' generic 2000ms
+                // fallback, so the two cannot drift apart if either changes.
+                if (!gifEntry.meme && holdMs <= 0) holdMs = CAPTION_CARD_MS;
                 timeline.addHold(holdMs);
                 if (gifEntry.cue) cues++;
-                if (gifEntry.transition) {
-                    int transMs = static_cast<int>(gifEntry.transition->durationMs);
-                    if (gifEntry.transition->durationCue) {
-                        int probed = biteDuration(gifEntry.transition->durationCue.get());
-                        if (probed < 0) durationKnown = false;
-                        else transMs = std::min(probed, meme::MacSound::MAX_SOUND_DRIVEN_MS);
-                    }
-                    timeline.setTransition(transMs, gifEntry.transition->type,
-                        gifEntry.transition->easing.empty() ? "linear" : gifEntry.transition->easing);
-                    if (gifEntry.transition->cue) cues++;
-                }
+                if (gifEntry.transition) countTransition(timeline, gifEntry, cues, durationKnown);
             }
             if (gif.loop) timeline.setLoop(0);
 
@@ -310,10 +356,10 @@ namespace plan {
                 entry["frames"] = frames;
                 entry["estimatedBytes"] = estimateBytes(frames, pixelsOf(entry), isVideo);
             } else {
-                // A sound-driven hold whose bite could not be probed makes the
-                // whole total wrong. Omitting the keys beats reporting a number
-                // that is confidently off.
-                note(warnings, "a sound-driven duration could not be probed, so "
+                // A hold that could not be probed - a sound-driven duration or an
+                // unreadable clip - makes the whole total wrong. Omitting the
+                // keys beats reporting a number that is confidently off.
+                note(warnings, unknownWhy + " could not be probed, so "
                     "durationMs and frames are unknown for this output.");
             }
             entry["cues"] = cues;
@@ -322,10 +368,61 @@ namespace plan {
                     ": GIF cannot carry audio - the sound cues will be dropped. Save as .mp4.");
             }
 
-            std::size_t limit = isVideo ? meme::MAX_VIDEO_FRAMES : meme::MAX_GIF_FRAMES;
+            // For a GIF, `frames` is the source frame count, so the limit is the
+            // same ceiling emitFrames enforces - and an edit block raised that.
+            std::size_t limit = isVideo ? meme::MAX_VIDEO_FRAMES : timeline.maxSourceFrames;
             if (frames > static_cast<long long>(limit)) {
                 note(warnings, std::string(entry["path"]) + ": " + std::to_string(frames) +
                     " frames exceeds the limit of " + std::to_string(limit) + ".");
+            }
+        }
+
+        // The interpreter's default hold for a caption card that named no
+        // duration. Mirrored here so plan and encode report the same length.
+        static constexpr int CAPTION_CARD_MS = 2000;
+
+        // Records a transition on the timeline and counts its cue. Shared by the
+        // clip and non-clip arms so there is one copy of the sound-driven
+        // transition-length rule.
+        void countTransition(meme::MacTimeline& timeline,
+                             const typename expr::GifBlockExpr<MV>::Entry& gifEntry,
+                             int& cues, bool& durationKnown) {
+            int transMs = static_cast<int>(gifEntry.transition->durationMs);
+            if (gifEntry.transition->durationCue) {
+                int probed = biteDuration(gifEntry.transition->durationCue.get());
+                if (probed < 0) durationKnown = false;
+                else transMs = std::min(probed, meme::MacSound::MAX_SOUND_DRIVEN_MS);
+            }
+            timeline.setTransition(transMs, gifEntry.transition->type,
+                gifEntry.transition->easing.empty() ? "linear" : gifEntry.transition->easing);
+            if (gifEntry.transition->cue) cues++;
+        }
+
+        // Frames a clip entry will sample, or -1 when the clip cannot be probed
+        // or its trim cannot be sampled. The count is not derived here:
+        // VideoDecoder::frameCount owns that arithmetic and the encode calls the
+        // same function, so a planned count cannot disagree with a rendered one.
+        // An unsamplable trim is a render-time error, not a plan-time one -
+        // --plan reports what it knows, it does not refuse.
+        int clipFrameCount(const typename expr::GifBlockExpr<MV>::Entry& gifEntry) {
+            if (!meme::VideoDecoder::isVideoSource(gifEntry.clipPath)) return -1;
+            try {
+                return static_cast<int>(meme::VideoDecoder::frameCount(
+                    meme::VideoDecoder::resolveClip(gifEntry.clipPath),
+                    gifEntry.trimStartMs, gifEntry.trimEndMs,
+                    meme::VideoEncoder::VIDEO_FPS));
+            } catch (const std::exception&) {
+                return -1;
+            }
+        }
+
+        bool clipHasAudio(const typename expr::GifBlockExpr<MV>::Entry& gifEntry) {
+            if (!meme::VideoDecoder::isVideoSource(gifEntry.clipPath)) return false;
+            try {
+                return meme::VideoDecoder::hasAudio(
+                    meme::VideoDecoder::resolveClip(gifEntry.clipPath));
+            } catch (const std::exception&) {
+                return false;
             }
         }
 
