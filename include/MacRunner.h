@@ -14,6 +14,7 @@
 #include "Resolver.h"           // resolver::Resolver (variable resolution)
 #include "MacAnalyzer.h"        // analyzer::MacAnalyzer (semantic analysis for LSP)
 #include "MacCatalog.h"         // mac_catalog::templateEntries (shared template metadata)
+#include "MacPlan.h"            // plan::Planner (--plan render plan without rendering)
 #include "NativeFunctions.h"    // callable::cleanupTempFiles
 #include "nlohmann/json.hpp"    // nlohmann::json (analyzer error output)
 
@@ -193,6 +194,36 @@ namespace runner {
 
         linenoiseHistorySetMaxLen(500);
         linenoiseHistorySave(historyPath.c_str());
+    }
+
+    // Run --plan mode: report what the script would produce, without producing
+    // it. Deliberately does not go through Runtime::run - the interpreter's
+    // visitSaveExpr renders and writes, which is the cost --plan avoids.
+    inline int planFile(const char* path) {
+        auto scriptDir = std::filesystem::path(path).parent_path().string();
+        if (scriptDir.empty()) scriptDir = ".";
+        meme::MacMeme::scriptDir() = scriptDir;
+
+        std::string source = readFile(path);
+        if (source.empty()) {
+            std::cout << nlohmann::json{
+                {"ok", false},
+                {"error", "could_not_open_file"},
+                {"path", path},
+            }.dump() << std::endl;
+            return 1;
+        }
+
+        scanner::Scanner scanner(source);
+        std::vector<token::Token> tokens;
+        for (auto& token : scanner) tokens.push_back(token);
+
+        parser::Parser parser(tokens);
+        auto statements = parser.parse<MV>();
+
+        plan::Planner planner;
+        std::cout << planner.run(statements).dump() << std::endl;
+        return 0;
     }
 
     // Run --analyze mode for LSP

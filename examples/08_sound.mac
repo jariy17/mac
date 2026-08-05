@@ -1,0 +1,60 @@
+// 08 - Sound
+// MP4 output with sound cues and a sound-driven duration.
+// Requires ffmpeg on your PATH. GIF cannot carry audio, so cues
+// only survive when the output is .mp4.
+
+style caption {
+    color: "#FFFFFF"
+    outline: 3
+    outlineColor: "#111111"
+}
+
+// ── Cues on frames and transitions ───────────────────────
+
+// `sound <bite>` after a duration plays that bite at the frame's start.
+// On a transition it plays at the transition's start. Cues are not
+// clipped, so a long bite keeps playing over the following frames.
+gif {
+    @dark 480x480 "three" : 600ms sound ding
+    --- crossfade 300ms easeOut sound whoosh ---
+    @dark 480x480 "two" : 600ms sound ding
+    --- crossfade 300ms easeOut sound whoosh ---
+    @dark 480x480 "one" : 600ms sound ding
+    --- zoom 400ms bounce sound riser ---
+    @dark 480x480 "LIFTOFF" : 1s sound boom
+} => "liftoff.mp4";
+
+// ── Sound-driven durations ───────────────────────────────
+
+// A duration of `sound <bite>` holds the frame for exactly the bite's
+// own length (clamped to 10s), so picture and audio stay locked
+// without hand-counting milliseconds.
+gif {
+    @dark 480x480 "as long as the chime" : sound chime
+    --- wipe sound whoosh ---
+    @dark 480x480 "and the wipe matched the whoosh" : 800ms
+} => "matched.mp4";
+
+// ── Bite reference forms ─────────────────────────────────
+
+// A bare name finds a built-in bite (or one of your own under
+// assets/sounds/). Two other forms exist, both relative to THIS script's
+// directory, so they need files of your own to run:
+//
+//     sound "audio/airhorn.wav"   quoted script-relative path
+//     sound acme.jingle           assets/sounds/acme/jingle.*
+gif {
+    @dark 480x480 "click" : 500ms sound click
+    @dark 480x480 "error" : 500ms sound error
+} => "bites.mp4";
+
+// The same block saved as .gif still works - it warns and drops the cues,
+// which keeps `=> "x.gif"` usable as a quick silent preview.
+gif {
+    @dark 480x480 "preview" : 500ms sound ding
+    @dark 480x480 "no audio here" : 500ms
+} => "preview.gif";
+
+// `mac --plan file.mac` reports frames, duration, and cue count for all
+// of the above without rendering a pixel.
+print "Sound examples saved to output/";

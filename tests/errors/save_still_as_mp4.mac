@@ -1,0 +1,5 @@
+// A single image is not a video - refuse rather than write a PNG named .mp4.
+// No ffmpeg needed: this errors before any encode is attempted.
+@dark 64x64 "not a video" => "still_as.mp4";
+
+// expect runtime error: MP4 output needs an animation. Use a gif { } block, or save as .png.

@@ -81,6 +81,21 @@ namespace meme {
             return s.find("..") != std::string::npos;
         }
 
+        // Canonical containment: `resolved` must be `base` itself or sit under
+        // it. A bare starts_with() compare is not enough - "/home/u/dir-evil"
+        // shares a prefix with "/home/u/dir", so a symlink inside the script
+        // dir pointing at a sibling would pass the check and escape.
+        // Shared by resolveTemplate and MacSound::resolveSound.
+        static bool isUnder(const std::filesystem::path& resolved,
+                            const std::filesystem::path& base) {
+            auto rel = resolved.lexically_relative(base);
+            if (rel.empty()) return false;
+            for (const auto& part : rel) {
+                if (part == "..") return false;
+            }
+            return true;
+        }
+
         static std::string resolveTemplate(const std::string& name) {
             auto& map = templateMap();
             auto it = map.find(name);
@@ -127,9 +142,9 @@ namespace meme {
                 if (trustedPrefix) return scrPath;
                 // For untrusted paths, verify canonical path stays under script dir
                 try {
-                    auto resolved = std::filesystem::canonical(scrPath).string();
-                    auto base = std::filesystem::canonical(scriptDir()).string();
-                    if (resolved.starts_with(base)) return resolved;
+                    auto resolved = std::filesystem::canonical(scrPath);
+                    auto base = std::filesystem::canonical(scriptDir());
+                    if (isUnder(resolved, base)) return resolved.string();
                 } catch (...) {}
             }
 
@@ -137,9 +152,9 @@ namespace meme {
             if (std::filesystem::exists(binPath)) {
                 if (trustedPrefix) return binPath;
                 try {
-                    auto resolved = std::filesystem::canonical(binPath).string();
-                    auto base = std::filesystem::canonical(binaryDir()).string();
-                    if (resolved.starts_with(base)) return resolved;
+                    auto resolved = std::filesystem::canonical(binPath);
+                    auto base = std::filesystem::canonical(binaryDir());
+                    if (isUnder(resolved, base)) return resolved.string();
                 } catch (...) {}
             }
 

@@ -414,6 +414,8 @@ namespace analyzer {
             for (auto& entry : p->entries) {
                 checkFrameType(entry.meme.get(), "gif");
                 analyzeExpr(entry.meme.get());
+                analyzeSoundCue(entry.cue.get());
+                if (entry.transition) analyzeSoundCue(entry.transition->cue.get());
             }
         }
         else if (auto* p = dynamic_cast<expr::MatchExpr<MV>*>(e)) {
@@ -453,6 +455,28 @@ namespace analyzer {
                 analyzeExpr(entry.get());
             }
         }
+    }
+
+    // Semantic tokens for a sound cue: the contextual 'sound' keyword plus its
+    // reference, which highlights as a string when quoted and as a bite name
+    // otherwise (the same split MemeLiteralExpr uses for @"path" vs @template).
+    inline void MacAnalyzer::analyzeSoundCue(expr::GifBlockExpr<MV>::Cue* cue) {
+        if (!cue || currentSource != "user") return;
+        if (cue->soundKeyword.line > 0) {
+            result.semanticTokens.push_back({cue->soundKeyword.line,
+                safeCol(cue->soundKeyword), 5, "keyword", currentSource});
+        }
+        if (cue->ref.line <= 0) return;
+        auto name = tokName(cue->ref);
+        int rc = safeCol(cue->ref);
+        bool quoted = cue->ref.type == token::TokenType::STRING;
+        result.semanticTokens.push_back({cue->ref.line, rc,
+            static_cast<int>(name.size()) + (quoted ? 2 : 0),
+            quoted ? "string" : "class", currentSource});
+        result.symbols.push_back({name, "variable", "Sound",
+            quoted ? "Sound bite from a file path" : "Sound bite",
+            currentSource, "public", "", cue->ref.line, rc,
+            rc + static_cast<int>(name.size())});
     }
 
     // Check if an expression used as a frame entry is a sequence type (Gif)

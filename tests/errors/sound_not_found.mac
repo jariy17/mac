@@ -1,0 +1,9 @@
+// A missing bite is an error naming the paths tried, never a silent render
+// with no audio.
+gif {
+    @dark 32x32 "a" : 500ms  sound no_such_bite
+    @blank 32x32 "b" : 500ms
+} => "missing.mp4";
+
+// expect runtime error: sound no_such_bite - file not found (looked in
+// expect runtime error: assets/sounds/no_such_bite.{wav,mp3,m4a,aac,ogg,flac}

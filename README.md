@@ -80,8 +80,9 @@ style neon {
 
 ```
 gif [loop] {
-    <meme> [|> effect] : <duration>
-    <meme> [|> effect] : <duration>
+    <meme> [|> effect] : <duration> [sound <name-or-path>]
+    --- <transition> <duration> [easing] [sound <name-or-path>] ---
+    <meme> [|> effect] : <duration> [sound <name-or-path>]
     ...
 } [=> "path"]
 ```
@@ -94,19 +95,10 @@ gif loop {
 } => "countdown.gif"
 ```
 
-### Timeline Block
-
-```
-timeline [loop] {
-    <meme> [|> effect] : <duration>
-    --- <transition> <duration> [easing] ---
-    <meme> [|> effect] : <duration>
-    ...
-} [=> "path"]
-```
+Add `--- transition ---` separators between entries for a cross-faded sequence:
 
 ```mac
-timeline loop {
+gif loop {
     @two_panel { top: "Act 1" } |> vintage : 3s
     --- crossfade 300ms ease ---
     @two_panel { top: "Act 2" } |> glitch : 3s
@@ -114,6 +106,26 @@ timeline loop {
     @blank "fin." : 2s
 } => "story.gif"
 ```
+
+### MP4 Output and Sound Cues
+
+Save with `.mp4` for H.264 video (requires `ffmpeg` on your `PATH`). Sound cues
+only reach the output in an MP4, since GIF cannot carry audio - saving a
+cue-bearing animation to `.gif` warns and drops the cues.
+
+```mac
+gif {
+    @dark "step one" : 2s sound ding
+    --- slideLeft 300ms easeOut sound whoosh ---
+    @dark "narrated" : sound narration
+    @dark "done" : 2s sound chime
+} => "steps.mp4"
+```
+
+A duration of `sound <name>` holds the frame for the bite's own length (clamped
+to 10s); the same works on a transition. Bites resolve as a built-in name
+(`ding`), a dotted name (`acme.jingle` from `assets/sounds/acme/jingle.*`), or a
+quoted script-relative path (`sound "audio/x.wav"`).
 
 ### Grid Block
 
@@ -187,9 +199,11 @@ If `MAC_OUTPUT_DIR` is set, saves are redirected there and only the filename por
 | **Effects (param)**  | `blur(n)` `pixelate(n)` `noise(n)` `saturate(n)` `contrast(n)` `brightness(n)` `jpeg(n)` `hueShift(n)` `glow(n)` `posterize(n)` `chromatic(n)` `threshold(n)` `tint(n)` |
 | **Effects (direct)** | `invert` `sepia` `sharpen` `vignette` `grayscale` `deepfry`                                                                                                                           |
 | **Transitions**      | `crossfade` `slideLeft` `slideRight` `slideUp` `slideDown` `wipe` `fadeBlack` `zoom`                                                                                              |
-| **Easing**           | `ease` `easeIn` `easeOut` `easeInOut`                                                                                                                                                     |
-| **Durations**        | `400ms` `2s` `Duration(400)`                                                                                                                                                                |
+| **Easing**           | `linear` `ease` `easeIn` `easeOut` `easeInOut` `bounce`                                                                                                                                                     |
+| **Durations**        | `400ms` `2s` `Duration(400)` or `sound <bite>` (the bite's own length)                                                                                                                                                                |
 | **Sizes**            | `800x600` `Size(800, 600)`                                                                                                                                                                    |
+| **Sound bites**      | `whoosh` `ding` `chime` `riser` `boom` `record_scratch` `click` `error` or `acme.jingle` / `"audio/x.wav"`                                                                                                                                                                    |
+| **Output formats**   | `.png` `.gif` `.mp4` (mp4 needs `ffmpeg`; only mp4 carries sound)                                                                                                                                                                    |
 
 ## Language
 

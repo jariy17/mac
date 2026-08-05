@@ -972,6 +972,33 @@ double Parser::parseDuration() {
     return num;
 }
 
+// Helper: 'sound' is a contextual keyword, like 'loop' - a plain identifier
+// everywhere else, only special as a cue suffix inside a gif block.
+bool Parser::matchSoundKeyword() {
+    if (peek().type != TokenType::IDENTIFIER) return false;
+    auto* s = std::get_if<std::string>(&peek().lexeme);
+    if (!s || *s != "sound") return false;
+    advance();
+    return true;
+}
+
+// Helper: parse a cue reference - a quoted path, a bare name, or a dotted name.
+// The dotted-name join mirrors memeLiteral()'s @category.name rule exactly.
+Token Parser::parseSoundRef() {
+    if (match(TokenType::STRING)) return previous();
+    consume(TokenType::IDENTIFIER, "Expected a sound name or quoted path after 'sound'.");
+    Token ref = previous();
+    if (peek().type == TokenType::DOT && current + 1 < tokens.size() &&
+        tokens[current + 1].type == TokenType::IDENTIFIER) {
+        advance(); // consume DOT
+        advance(); // consume second IDENTIFIER
+        auto first = std::get<std::string>(ref.lexeme);
+        auto second = std::get<std::string>(previous().lexeme);
+        ref.lexeme = token::TokenValue(first + "." + second);
+    }
+    return ref;
+}
+
 // style name { key: value, ... }
 template <typename T>
 shared_ptr<stmt::Stmt<T>> Parser::styleDeclaration() {
@@ -1133,16 +1160,45 @@ shared_ptr<Expr<T>> Parser::gifBlock() {
         // Check for transition: --- type duration [easing] ---
         if (match(TokenType::TRIPLE_DASH)) {
             consume(TokenType::IDENTIFIER, "Expected transition type after '---'.");
-            std::string transType = std::get<std::string>(previous().lexeme);
-            double transMs = parseDuration();
+            Token typeToken = previous();
+            std::string transType = std::get<std::string>(typeToken.lexeme);
+            // Duration, easing, and an optional sound cue in any order, which
+            // accepts both '--- wipe 300ms easeOut sound whoosh ---' and the
+            // sound-driven '--- wipe sound whoosh easeOut ---'.
+            double transMs = 0;
+            bool haveDuration = false;
             std::string easing = "linear";
-            if (peek().type == TokenType::IDENTIFIER) {
-                auto* s = std::get_if<std::string>(&peek().lexeme);
-                if (s && (*s == "ease" || *s == "easeIn" || *s == "easeOut"
-                          || *s == "easeInOut" || *s == "bounce" || *s == "linear")) {
-                    advance();
-                    easing = *s;
+            std::shared_ptr<typename expr::GifBlockExpr<T>::Cue> cue;
+            std::shared_ptr<typename expr::GifBlockExpr<T>::Cue> durationCue;
+            while (peek().type != TokenType::TRIPLE_DASH && !isAtEnd()) {
+                if (peek().type == TokenType::NUMBER) {
+                    transMs = parseDuration();
+                    haveDuration = true;
+                    continue;
                 }
+                Token soundKeyword = peek();
+                if (matchSoundKeyword()) {
+                    cue = std::make_shared<typename expr::GifBlockExpr<T>::Cue>();
+                    cue->soundKeyword = soundKeyword;
+                    cue->ref = parseSoundRef();
+                    // 'sound' before any explicit duration means the bite's own
+                    // length is the transition length.
+                    if (!haveDuration) durationCue = cue;
+                    continue;
+                }
+                if (peek().type == TokenType::IDENTIFIER) {
+                    auto* s = std::get_if<std::string>(&peek().lexeme);
+                    if (s && (*s == "ease" || *s == "easeIn" || *s == "easeOut"
+                              || *s == "easeInOut" || *s == "bounce" || *s == "linear")) {
+                        advance();
+                        easing = *s;
+                        continue;
+                    }
+                }
+                throw ParseError(peek(), "Expected duration, easing, sound cue, or '---' in transition.");
+            }
+            if (!haveDuration && !durationCue) {
+                throw ParseError(typeToken, "Expected duration number.");
             }
             consume(TokenType::TRIPLE_DASH, "Expected '---' after transition.");
             if (!entries.empty()) {
@@ -1150,6 +1206,8 @@ shared_ptr<Expr<T>> Parser::gifBlock() {
                 trans->type = transType;
                 trans->durationMs = transMs;
                 trans->easing = easing;
+                trans->cue = cue;
+                trans->durationCue = durationCue;
                 entries.back().transition = trans;
             }
             continue;
@@ -1157,8 +1215,30 @@ shared_ptr<Expr<T>> Parser::gifBlock() {
 
         auto meme = expression<T>();
         consume(TokenType::COLON, "Expected ':' after meme in gif frame.");
-        double ms = parseDuration();
-        entries.push_back({meme, ms, nullptr});
+        // The duration slot takes a number or 'sound <ref>', where the frame
+        // holds exactly as long as the bite.
+        double ms = 0;
+        std::shared_ptr<typename expr::GifBlockExpr<T>::Cue> cue;
+        std::shared_ptr<typename expr::GifBlockExpr<T>::Cue> durationCue;
+        Token soundKeyword = peek();
+        if (matchSoundKeyword()) {
+            cue = std::make_shared<typename expr::GifBlockExpr<T>::Cue>();
+            cue->soundKeyword = soundKeyword;
+            cue->ref = parseSoundRef();
+            durationCue = cue;
+        } else {
+            ms = parseDuration();
+        }
+        // A trailing 'sound <ref>' is the cue that plays; it overrides the one
+        // from the duration slot, so ': sound narration sound ding' holds for
+        // narration's length while playing ding.
+        soundKeyword = peek();
+        if (matchSoundKeyword()) {
+            cue = std::make_shared<typename expr::GifBlockExpr<T>::Cue>();
+            cue->soundKeyword = soundKeyword;
+            cue->ref = parseSoundRef();
+        }
+        entries.push_back({meme, ms, nullptr, cue, durationCue});
     }
     consume(TokenType::RIGHT_BRACE, "Expected '}' after gif block.");
 

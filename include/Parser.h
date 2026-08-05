@@ -118,6 +118,8 @@ namespace parser {
         template <typename T>
         shared_ptr<Expr<T>> parseInterpolatedString(const std::string& raw, const Token& tok);
         double parseDuration();
+        bool matchSoundKeyword();
+        Token parseSoundRef();
 
         void synchronize();
     };

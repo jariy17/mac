@@ -1,0 +1,11 @@
+// A GIF cannot carry audio. Saving a cue-bearing timeline to .gif warns and
+// still succeeds, so => "x.gif" stays a valid quick preview.
+val g = gif {
+    @blank 16x16 "a" : 200ms  sound ding
+    @blank 16x16 "b" : 200ms  sound chime
+};
+g => "sound_cues_warning.gif";
+// The save still happened, so execution continues past the warning.
+print "gif with cues saved";   // expect: gif with cues saved
+
+// expect error: 2 sound cues ignored - GIF cannot carry audio. Save as .mp4 to keep them.
