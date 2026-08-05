@@ -540,7 +540,7 @@ connection.onCompletion((params: CompletionParams): CompletionItem[] => {
     const items: CompletionItem[] = [];
     const seen = new Set<string>();
 
-    for (const keyword of ["and", "break", "class", "continue", "edit", "effect", "else", "enum", "false", "fun", "for", "gif", "grid", "if", "in", "match", "nil", "or", "print", "return", "sound", "style", "super", "this", "true", "val", "var", "while"]) {
+    for (const keyword of ["and", "break", "caption", "class", "clip", "continue", "edit", "effect", "else", "enum", "false", "fun", "for", "gif", "grid", "if", "in", "match", "nil", "or", "print", "return", "sound", "style", "super", "this", "trim", "true", "val", "var", "while"]) {
         pushCompletion(items, seen, {
             label: keyword,
             kind: CompletionItemKind.Keyword,

@@ -15,6 +15,7 @@
     { "include": "#function-declaration" },
     { "include": "#sound-cue" },
     { "include": "#block-keywords" },
+    { "include": "#clip-keywords" },
     { "include": "#transition-separator" },
     { "include": "#function-call" },
     { "include": "#stdlib-types" },
@@ -102,6 +103,14 @@
     "block-keywords": {
       "name": "keyword.control.block.mac",
       "match": "\\b(edit|gif|grid|loop)\\b(?=\\s+[{\\w\\d])"
+    },
+    "clip-keywords": {
+      "comment": "contextual keywords inside an edit block: clip \"x.mp4\" trim 2s..8s caption \"text\". Highlighted only when followed by the argument they take, so they stay usable as ordinary identifiers elsewhere.",
+      "match": "\\b(clip|caption)\\b(?=\\s+[\"\\w])|\\b(trim)\\b(?=\\s+[\\d\"])",
+      "captures": {
+        "1": { "name": "keyword.control.block.mac" },
+        "3": { "name": "keyword.control.block.mac" }
+      }
     },
     "sound-cue": {
       "comment": "sound cue on a gif frame or transition: sound ding, sound acme.jingle, sound \"a.wav\". A quoted path is left to #strings, which runs first.",
