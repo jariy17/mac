@@ -793,24 +793,65 @@ namespace interpreter {
             return fn->call(shared_from_this(), {value, pathVal});
         }
 
+        // Resolve a cue reference to a bite path, anchoring any failure to the
+        // reference token. MacSound throws on a miss rather than returning the
+        // unresolved name, so a typo'd bite is an error, not a silent no-audio.
+        std::string resolveCuePath(
+                const typename expr::GifBlockExpr<MacValue>::Cue& cue) {
+            bool quoted = cue.ref.type == token::TokenType::STRING;
+            try {
+                return meme::MacSound::resolveSound(std::get<std::string>(cue.ref.lexeme), quoted);
+            } catch (const std::runtime_error& error) {
+                throw errors::RuntimeError(cue.ref, error.what());
+            }
+        }
+
+        // Length of the bite behind a sound-driven duration, clamped and warned
+        // about if it is long enough to blow the frame limit.
+        int drivenDuration(const typename expr::GifBlockExpr<MacValue>::Cue& cue) {
+            auto path = resolveCuePath(cue);
+            try {
+                return meme::MacSound::drivenDurationMs(
+                    std::get<std::string>(cue.ref.lexeme), path);
+            } catch (const std::runtime_error& error) {
+                throw errors::RuntimeError(cue.ref, error.what());
+            }
+        }
+
         MacValue visitGifBlockExpr(expr::GifBlockExpr<MacValue>* expr) override {
-            bool hasTransitions = false;
+            // Any transition OR any cue routes through MacTimeline: MacGif stores
+            // only {surface, durationMs}, so cues on that path would be silently
+            // dropped. A cue-only timeline emits one frame per keyframe, exactly
+            // as MacGif::save would.
+            bool needsTimeline = false;
             for (auto& entry : expr->entries) {
-                if (entry.transition) { hasTransitions = true; break; }
+                if (entry.transition || entry.cue) { needsTimeline = true; break; }
             }
 
-            if (hasTransitions) {
+            if (needsTimeline) {
                 auto rawTl = std::make_shared<meme::MacTimeline>();
                 for (auto& entry : expr->entries) {
                     auto meme = evaluate(entry.meme);
+                    // A sound-driven hold is known before rendering: probe the
+                    // bite and use its length.
                     int holdMs = static_cast<int>(entry.durationMs);
+                    if (entry.durationCue) {
+                        holdMs = drivenDuration(*entry.durationCue);
+                    }
                     rawTl->addKeyframe(callable::getRenderSurface(meme));
                     rawTl->addHold(holdMs);
+                    if (entry.cue) rawTl->addFrameCue(resolveCuePath(*entry.cue));
                     if (entry.transition) {
                         std::string easing = entry.transition->easing.empty()
                             ? "linear" : entry.transition->easing;
-                        rawTl->setTransition(static_cast<int>(entry.transition->durationMs),
-                                             entry.transition->type, easing);
+                        int transMs = static_cast<int>(entry.transition->durationMs);
+                        if (entry.transition->durationCue) {
+                            transMs = drivenDuration(*entry.transition->durationCue);
+                        }
+                        rawTl->setTransition(transMs, entry.transition->type, easing);
+                        if (entry.transition->cue) {
+                            rawTl->addTransitionCue(resolveCuePath(*entry.transition->cue));
+                        }
                     }
                 }
                 if (expr->loop) rawTl->setLoop(0);
@@ -823,6 +864,9 @@ namespace interpreter {
                 token::Token tlTok(token::TokenType::IDENTIFIER,
                     token::TokenValue(std::string("_tl")), 0);
                 inst->set(tlTok, MacValue(rawTl));
+                token::Token tlFcTok(token::TokenType::IDENTIFIER,
+                    token::TokenValue(std::string("frameCount")), 0);
+                inst->set(tlFcTok, MacValue(static_cast<double>(expr->entries.size())));
                 return gif;
             }
 

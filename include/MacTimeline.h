@@ -4,14 +4,17 @@
 #include <algorithm>            // min, max
 #include <cmath>                // sin, cos, pow (easing curves)
 #include <cstring>              // memcpy (pixel blending)
+#include <iostream>             // cerr (dropped-cue warning on GIF output)
 #include <memory>               // shared_ptr
 #include <stdexcept>            // runtime_error
 #include <string>               // string (output path)
 #include <vector>               // vector (keyframes, transitions)
 #include "GifLimits.h"          // meme::MAX_GIF_FRAMES
 #include "GifEncoder.h"         // meme::GifEncoder (LZW encoding, file writing)
+#include "MacSound.h"           // meme::SoundCue (resolved bite + offset)
 #include "MemeLayout.h"         // layout::resizePixels (frame scaling)
 #include "RenderSurface.h"      // meme::RenderSurface (pixel data)
+#include "VideoEncoder.h"       // meme::VideoEncoder (H.264 MP4 output)
 
 namespace meme {
 
@@ -32,31 +35,130 @@ namespace meme {
             int durationMs;
         };
 
+        // A sound cue as declared, before the timing walk gives it an offset.
+        // Frame cues start at their keyframe; transition cues at the transition.
+        struct PendingCue {
+            std::size_t keyframeIndex;
+            bool onTransition;
+            std::string path;
+        };
+
         // Events in order: keyframe, then optional transition/hold before next keyframe
         std::vector<Keyframe> keyframes;
         std::vector<Transition> transitions;  // transitions[i] is between keyframe[i] and keyframe[i+1]
         std::vector<int> holds;                // hold durations after each keyframe (ms)
+        std::vector<PendingCue> pendingCues;   // sound bites, offsets resolved at render time
         int loopCount = 0;  // 0 = infinite
 
         void addKeyframe(const std::shared_ptr<RenderSurface>& surface) {
             keyframes.push_back({static_cast<int>(keyframes.size()), surface});
         }
 
+        // The transition after the keyframe added most recently. `transitions`
+        // is kept keyframe-indexed (sized to keyframes, zero-duration meaning
+        // "no transition here") because emitFrames reads transitions[i] as the
+        // i -> i+1 transition. Appending instead would desynchronize the two
+        // the moment one entry carries no transition, rendering the transition
+        // on the wrong pair.
         void setTransition(int durationMs, const std::string& type,
                            const std::string& easing = "linear") {
-            if (transitions.size() < keyframes.size()) {
-                transitions.push_back({durationMs, type, easing});
-            } else if (!transitions.empty()) {
-                transitions.back() = {durationMs, type, easing};
-            }
+            if (keyframes.empty()) return;
+            transitions.resize(keyframes.size());
+            transitions[keyframes.size() - 1] = {durationMs, type, easing};
         }
 
         void addHold(int durationMs) {
             holds.push_back(durationMs);
         }
 
+        // Cues attach to the keyframe added most recently, same as setTransition.
+        void addFrameCue(const std::string& path) {
+            if (keyframes.empty()) return;
+            pendingCues.push_back({keyframes.size() - 1, false, path});
+        }
+
+        void addTransitionCue(const std::string& path) {
+            if (keyframes.empty()) return;
+            pendingCues.push_back({keyframes.size() - 1, true, path});
+        }
+
         void setLoop(int count) {
             loopCount = count;
+        }
+
+        // One emitted frame, described without any pixels: which keyframes it
+        // sits between, how long it shows, and how far through the transition
+        // it is. `mac --plan` totals these up, so a planned duration and frame
+        // count are exactly what an encode produces rather than a second copy
+        // of the quantization arithmetic below.
+        struct Step {
+            std::size_t fromIndex;
+            std::size_t toIndex;      // == fromIndex for a hold
+            int delayCs;
+            float t = 0;              // eased blend position, 0 for a hold
+            std::string type;         // transition type, empty for a hold
+            bool isTransition = false;
+            bool groupStart = false;  // first frame of its hold/transition - where a cue fires
+        };
+
+        // The timing walk. Pure arithmetic over the declared holds and
+        // transitions, shared by emitFrames and --plan.
+        std::vector<Step> planSteps() const {
+            std::vector<Step> steps;
+            auto addTransition = [&](std::size_t from, std::size_t to, const Transition& trans) {
+                int transMs = trans.durationMs;
+                int fps = 15;
+                int frameCount = std::max(2, transMs * fps / 1000);
+                int frameDelayCs = std::max(1, transMs / (frameCount * 10));
+                for (int f = 1; f < frameCount; f++) {
+                    steps.push_back({from, to, frameDelayCs,
+                                     applyEasing(static_cast<float>(f) / frameCount, trans.easing),
+                                     trans.type, true, f == 1});
+                }
+            };
+
+            for (std::size_t i = 0; i < keyframes.size(); i++) {
+                int holdMs = (i < holds.size()) ? holds[i] : 0;
+                if (holdMs <= 0) holdMs = 2000;
+                steps.push_back({i, i, std::max(1, holdMs / 10), 0, "", false, true});
+
+                if (i + 1 < keyframes.size() && i < transitions.size() &&
+                    transitions[i].durationMs > 0) {
+                    addTransition(i, i + 1, transitions[i]);
+                }
+            }
+
+            // A looping timeline transitions from the last keyframe back to the
+            // first so the wrap-around is not a hard cut.
+            if (loopCount != 1 && keyframes.size() > 1) {
+                std::size_t lastIdx = keyframes.size() - 1;
+                if (lastIdx < transitions.size() && transitions[lastIdx].durationMs > 0) {
+                    addTransition(lastIdx, 0, transitions[lastIdx]);
+                }
+            }
+            return steps;
+        }
+
+        // Cue start offsets against the emitted delay stream, not the declared
+        // hold/transition ms: the transition walk quantizes to 15fps (a declared
+        // 300ms emits 210ms), so declared offsets would put every cue after the
+        // first transition ahead of picture, cumulatively.
+        std::vector<SoundCue> resolvedCues() const {
+            std::vector<SoundCue> out;
+            if (pendingCues.empty()) return out;
+            int elapsedMs = 0;
+            for (const auto& step : planSteps()) {
+                if (step.groupStart) {
+                    for (const auto& cue : pendingCues) {
+                        if (cue.keyframeIndex == step.fromIndex &&
+                            cue.onTransition == step.isTransition) {
+                            out.push_back({elapsedMs, cue.path});
+                        }
+                    }
+                }
+                elapsedMs += step.delayCs * 10;
+            }
+            return out;
         }
 
         // Render all frames for a GIF at ~30fps
@@ -68,12 +170,35 @@ namespace meme {
             int delayCs;
         };
 
+        // Extension dispatch: .mp4 streams to ffmpeg, everything else stays GIF.
         bool save(const std::string& path) const {
             if (keyframes.empty()) return false;
 
             int targetW = keyframes[0].surface->width;
             int targetH = keyframes[0].surface->height;
             auto resized = resizedKeyframes(targetW, targetH);
+
+            if (VideoEncoder::isVideoPath(path)) {
+                // Cue offsets come from the same timing walk the frames do, so
+                // audio lands where the picture does. Frames still stream one at
+                // a time - only the offsets are computed up front.
+                auto cues = resolvedCues();
+                return VideoEncoder::encode([&](auto emit) {
+                    emitFrames(resized, targetW, targetH,
+                               [&](const std::vector<unsigned char>& pixels, int delayCs) {
+                        emit(pixels.data(), pixels.size(), delayCs);
+                    });
+                }, targetW, targetH, path, cues);
+            }
+
+            // A GIF cannot carry audio. Warn rather than fail so => "x.gif"
+            // stays a valid quick preview of a timeline that has cues.
+            if (!pendingCues.empty()) {
+                std::cerr << pendingCues.size() << " sound cue"
+                          << (pendingCues.size() == 1 ? "" : "s")
+                          << " ignored - GIF cannot carry audio. Save as .mp4 to keep them."
+                          << std::endl;
+            }
 
             GifEncoder enc(path, targetW, targetH);
             emitFrames(resized, targetW, targetH, [&](const std::vector<unsigned char>& pixels, int delayCs) {
@@ -102,57 +227,26 @@ namespace meme {
         }
 
     private:
+        // Renders what planSteps described. The timing lives there so --plan and
+        // the encoders cannot drift apart.
         template <typename Emit>
         void emitFrames(const std::vector<std::vector<unsigned char>>& resized,
                         int targetW,
                         int targetH,
                         Emit emit) const {
             std::size_t emittedFrames = 0;
-            auto emitChecked = [&](const std::vector<unsigned char>& pixels, int delayCs) {
+            for (const auto& step : planSteps()) {
                 if (emittedFrames >= MAX_GIF_FRAMES) {
                     throw std::runtime_error("GIF frame limit exceeded (max " + std::to_string(MAX_GIF_FRAMES) + " frames).");
                 }
-                emit(pixels, delayCs);
+                if (step.isTransition) {
+                    emit(renderTransitionFrame(resized[step.fromIndex], resized[step.toIndex],
+                                               targetW, targetH, step.t, step.type),
+                         step.delayCs);
+                } else {
+                    emit(resized[step.fromIndex], step.delayCs);
+                }
                 emittedFrames++;
-            };
-
-            for (size_t i = 0; i < keyframes.size(); i++) {
-                int holdMs = (i < holds.size()) ? holds[i] : 0;
-                if (holdMs <= 0) holdMs = 2000;
-                emitChecked(resized[i], std::max(1, holdMs / 10));
-
-                if (i + 1 < keyframes.size() && i < transitions.size()) {
-                    auto& trans = transitions[i];
-                    int transMs = trans.durationMs > 0 ? trans.durationMs : 150;
-                    int fps = 15;
-                    int frameCount = std::max(2, transMs * fps / 1000);
-                    int frameDelayCs = std::max(1, transMs / (frameCount * 10));
-
-                    for (int f = 1; f < frameCount; f++) {
-                        float t = applyEasing(static_cast<float>(f) / frameCount, trans.easing);
-                        emitChecked(renderTransitionFrame(resized[i], resized[i + 1],
-                                                          targetW, targetH, t, trans.type),
-                                    frameDelayCs);
-                    }
-                }
-            }
-
-            if (loopCount != 1 && keyframes.size() > 1) {
-                size_t lastIdx = keyframes.size() - 1;
-                if (lastIdx < transitions.size() && transitions[lastIdx].durationMs > 0) {
-                    auto& trans = transitions[lastIdx];
-                    int transMs = trans.durationMs;
-                    int fps = 15;
-                    int frameCount = std::max(2, transMs * fps / 1000);
-                    int frameDelayCs = std::max(1, transMs / (frameCount * 10));
-
-                    for (int f = 1; f < frameCount; f++) {
-                        float t = applyEasing(static_cast<float>(f) / frameCount, trans.easing);
-                        emitChecked(renderTransitionFrame(resized[lastIdx], resized[0],
-                                                          targetW, targetH, t, trans.type),
-                                    frameDelayCs);
-                    }
-                }
             }
         }
 

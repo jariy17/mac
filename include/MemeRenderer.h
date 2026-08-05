@@ -146,6 +146,11 @@ namespace meme {
                               int width, int height,
                               const std::string& outputPath) {
             std::string ext = toLower(getExtension(outputPath));
+            if (ext == "mp4") {
+                // A single image is not a video. Writing a PNG under an .mp4
+                // name is worse than refusing - it looks like it worked.
+                throw std::runtime_error("MP4 output needs an animation. Use a gif { } block, or save as .png.");
+            }
             if (ext == "jpg" || ext == "jpeg") {
                 return stbi_write_jpg(outputPath.c_str(), width, height, 4,
                                       pixels.data(), 90) != 0;

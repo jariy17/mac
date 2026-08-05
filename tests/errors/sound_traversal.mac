@@ -1,0 +1,8 @@
+// A quoted bite path must stay under the script directory. Rejected at resolve
+// time, before any encode, so this needs no ffmpeg.
+gif {
+    @dark 32x32 "a" : 500ms  sound "../../etc/passwd"
+    @blank 32x32 "b" : 500ms
+} => "traversal.mp4";
+
+// expect runtime error: path traversal is not allowed

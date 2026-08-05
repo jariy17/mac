@@ -338,11 +338,28 @@ namespace expr {
     template <typename T>
     class GifBlockExpr : public Expr<T> {
     public:
-        struct Transition { std::string type; double durationMs; std::string easing; };
+        // A sound cue: `sound whoosh`, `sound acme.jingle`, or `sound "a.wav"`.
+        // The reference stays a Token so the interpreter can anchor a
+        // RuntimeError to it and the analyzer can emit a semantic token.
+        struct Cue {
+            Token soundKeyword;   // the contextual 'sound' identifier
+            Token ref;            // STRING for a quoted path, IDENTIFIER otherwise
+        };
+        struct Transition {
+            std::string type;
+            double durationMs;
+            std::string easing;
+            std::shared_ptr<Cue> cue;         // nullptr if none
+            std::shared_ptr<Cue> durationCue; // set by '--- crossfade sound whoosh ---'
+        };
         struct Entry {
             shared_ptr<Expr<T>> meme;
             double durationMs;
             std::shared_ptr<Transition> transition; // transition to NEXT frame, nullptr if none
+            std::shared_ptr<Cue> cue;         // nullptr if none
+            // ': sound narration.wav' - the bite whose length is the hold. Usually
+            // the same Cue as `cue`; ': sound narration sound ding' splits them.
+            std::shared_ptr<Cue> durationCue;
         };
         GifBlockExpr(Token keyword, bool loop, std::vector<Entry> entries, Token loopToken = Token())
             : keyword(keyword), loop(loop), entries(std::move(entries)), loopToken(loopToken) {}

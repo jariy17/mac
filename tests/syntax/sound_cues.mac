@@ -1,0 +1,37 @@
+// Sound cue syntax. Parsing and cue resolution only - no encode here, so this
+// runs without ffmpeg. (The .mp4 encode with a real audio stream lives in
+// tests/integration/sound_cues.sh, which skips when ffmpeg is absent.)
+
+// Frame cue after an explicit duration
+val a = gif {
+    @blank 32x32 "one" : 500ms  sound ding
+    @blank 32x32 "two" : 500ms  sound chime
+};
+print type(a);                  // expect: instance
+print a.frameCount;             // expect: 2
+
+// Transition cue, with easing in either order
+val b = gif {
+    @blank 32x32 "A" : 500ms
+    --- slideLeft 300ms easeOut sound whoosh ---
+    @blank 32x32 "B" : 500ms
+    --- wipe 250ms sound click ---
+    @blank 32x32 "C" : 500ms
+};
+print type(b);                  // expect: instance
+print b.frameCount;             // expect: 3
+
+// Dotted bite name resolves from assets/sounds/<category>/
+// (no bundled category ships today, so only the built-in bare form is used here)
+val c = gif {
+    @blank 32x32 "x" : 400ms  sound record_scratch
+    @blank 32x32 "y" : 400ms  sound boom
+    @blank 32x32 "z" : 400ms  sound error
+};
+print type(c);                  // expect: instance
+
+// 'sound' is contextual, not a reserved word - still usable as an identifier
+var sound = 3;
+print sound;                    // expect: 3
+
+print "sound cues ok";          // expect: sound cues ok

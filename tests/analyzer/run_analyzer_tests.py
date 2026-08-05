@@ -49,6 +49,25 @@ def catalog(selector: str | None = None) -> dict:
     return json.loads(result.stdout)
 
 
+def plan(source: str, tmpdir: Path | None = None) -> dict:
+    """Write source to a file, run --plan, return parsed JSON."""
+    directory = tmpdir or (PROJECT_DIR / "build")
+    tmp = directory / "_plan_test.mac"
+    tmp.write_text(source)
+    try:
+        result = subprocess.run(
+            [str(MAC), "--plan", str(tmp)],
+            capture_output=True, text=True, timeout=30
+        )
+        if result.returncode != 0:
+            raise AssertionError(
+                f"--plan failed with {result.returncode}: {result.stdout} {result.stderr}"
+            )
+        return json.loads(result.stdout)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def user_items(data: dict, category: str) -> list[dict]:
     """Filter to source='user' items (except templates which have no source)."""
     items = data.get(category, [])
@@ -656,6 +675,7 @@ def catalog_full_registered():
         "schema_version", "mac_version", "catalog_fingerprint", "included",
         "templates", "assets", "effects", "effect_definitions",
         "layouts", "style_presets", "limits", "allowed_names",
+        "sounds", "formats", "transitions",
     ):
         assert_true(key in data, f"catalog should include {key}")
     assert_eq(data["schema_version"], 5)
@@ -713,6 +733,60 @@ def analyzer_template_metadata_matches_catalog():
     assert_eq(analyzer_drake["textZones"], catalog_drake["textZones"])
     assert_eq(analyzer_drake["subjectZones"], catalog_drake["subjectZones"])
     assert_eq(analyzer_drake["templateRoleSlots"], catalog_drake["templateRoleSlots"])
+
+
+@test
+def catalog_formats_reports_mp4_availability():
+    """formats tells an agent whether MP4 can be produced here at all."""
+    data = catalog("formats")
+    formats = data["formats"]
+    assert_eq(data["included"], ["formats"])
+    assert_eq(formats["gif"]["available"], True)
+    assert_eq(formats["gif"]["audio"], False)
+    assert_eq(formats["gif"]["maxFrames"], 500)
+    mp4 = formats["mp4"]
+    assert_eq(mp4["audio"], True)
+    assert_eq(mp4["codec"], "libx264")
+    assert_eq(mp4["fps"], 30)
+    assert_eq(mp4["maxFrames"], 9000)
+    # available and ffmpeg must agree: a version string exactly when usable.
+    assert_true(isinstance(mp4["available"], bool))
+    if mp4["available"]:
+        assert_true(mp4["ffmpeg"], "available mp4 must name the ffmpeg version")
+    else:
+        assert_none(mp4["ffmpeg"], "unavailable mp4 must not claim a version")
+        assert_true("ffmpeg" in mp4["description"].lower())
+
+
+@test
+def catalog_sounds_lists_builtin_bites():
+    """sounds enumerates the bundled bites with a source and a resolved path."""
+    data = catalog("sounds")
+    sounds = data["sounds"]
+    for name in ("whoosh", "ding", "chime", "riser", "boom", "record_scratch", "click", "error"):
+        bite = find(sounds, id=name)
+        assert_true(bite is not None, f"bite {name} should be listed")
+        assert_eq(bite["source"], "builtin")
+        assert_true(bite["suggestedUse"], f"bite {name} should suggest a use")
+        assert_true(bite["path"].endswith(f"assets/sounds/{name}.wav"))
+        # Durations are probed, not declared. null only when ffprobe is absent.
+        assert_true(bite["durationMs"] is None or bite["durationMs"] > 0)
+
+
+@test
+def catalog_transitions_includes_bounce_easing():
+    """transitions reflects the implementation, including undocumented bounce."""
+    data = catalog("transitions")
+    types = [t["id"] for t in data["transitions"]["types"]]
+    easings = [e["id"] for e in data["transitions"]["easings"]]
+    for name in ("crossfade", "slideLeft", "slideRight", "slideUp",
+                 "slideDown", "wipe", "fadeBlack", "zoom"):
+        assert_true(name in types, f"transition {name} should be listed")
+    for name in ("linear", "ease", "easeIn", "easeOut", "easeInOut"):
+        assert_true(name in easings, f"easing {name} should be listed")
+    # bounce is implemented in MacTimeline::applyEasing and was missing from the
+    # prose docs. The catalog must reflect reality, not the docs.
+    assert_true("bounce" in easings, "bounce is implemented and must be listed")
 
 
 @test
@@ -816,6 +890,150 @@ def json_empty_file():
         assert_eq(len(user), 0, f"{cat} should have 0 user items")
 
 
+# ── Plan tests ────────────────────────────────────────────
+
+@test
+def plan_reports_shape():
+    """--plan always returns outputs, assets.missing, and warnings."""
+    data = plan('@blank "hi" => "still.png";\n')
+    assert_eq(set(data.keys()), {"outputs", "assets", "warnings"})
+    assert_eq(data["assets"]["missing"], [])
+    assert_eq(len(data["outputs"]), 1)
+    assert_eq(data["outputs"][0]["path"], "still.png")
+    assert_eq(data["outputs"][0]["format"], "png")
+
+
+@test
+def plan_gif_timing_matches_the_render_walk():
+    """Frame and duration counts come from the real timing walk, not a copy."""
+    data = plan("""
+gif {
+    @blank 480x480 "one" : 500ms
+    --- crossfade 300ms easeOut ---
+    @blank 480x480 "two" : 800ms
+} => "clip.gif";
+""")
+    out = data["outputs"][0]
+    assert_eq(out["format"], "gif")
+    assert_eq(out["dimensions"], [480, 480])
+    assert_eq(out["cues"], 0)
+    # 500ms hold, then 3 transition frames of 70ms (the walk quantizes a
+    # declared 300ms to 210ms at 15fps), then an 800ms hold. Verified against a
+    # real encode: the GIF's own frame delays read [50, 7, 7, 7, 80] cs.
+    assert_eq(out["frames"], 5)
+    assert_eq(out["durationMs"], 1510)
+    assert_true(out["estimatedBytes"] > 0)
+
+
+@test
+def plan_mp4_reframes_to_thirty_fps():
+    """An .mp4 output is re-timed to a constant fps, so frames differ from GIF."""
+    source = """
+gif {
+    @blank 480x480 "one" : 500ms
+    @blank 480x480 "two" : 500ms
+} => "clip.%s";
+"""
+    gif = plan(source % "gif")["outputs"][0]
+    mp4 = plan(source % "mp4")["outputs"][0]
+    assert_eq(gif["format"], "gif")
+    assert_eq(mp4["format"], "mp4")
+    assert_eq(gif["durationMs"], mp4["durationMs"])
+    assert_eq(gif["frames"], 2)
+    assert_eq(mp4["frames"], 30)  # 1000ms at 30fps
+
+
+@test
+def plan_reports_missing_image_and_sound_assets():
+    """A typo'd template and a typo'd bite are both reported, without rendering."""
+    data = plan("""
+gif {
+    @"no_such_image.png" "one" : 500ms sound no_such_bite
+    @blank "two" : 500ms sound ding
+} => "clip.mp4";
+""")
+    assert_true("no_such_image.png" in data["assets"]["missing"])
+    assert_true("sound no_such_bite" in data["assets"]["missing"])
+    # A bite that does resolve must not be reported.
+    assert_true("sound ding" not in data["assets"]["missing"])
+
+
+@test
+def plan_warns_that_gif_drops_sound_cues():
+    """Cues on a .gif output are dropped by the encoder, so say so up front."""
+    data = plan("""
+gif {
+    @blank "one" : 500ms sound ding
+    @blank "two" : 500ms
+} => "clip.gif";
+""")
+    assert_eq(data["outputs"][0]["cues"], 1)
+    assert_true(any("cannot carry audio" in w for w in data["warnings"]),
+                f"expected a GIF-audio warning, got {data['warnings']}")
+
+
+@test
+def plan_warns_when_a_still_is_saved_as_mp4():
+    """A single image is not a video, and the encoder refuses it at runtime."""
+    data = plan('@blank "hi" => "still.mp4";\n')
+    assert_eq(data["outputs"][0]["format"], "mp4")
+    assert_true(any("gif { } block" in w for w in data["warnings"]),
+                f"expected a still-as-mp4 warning, got {data['warnings']}")
+
+
+@test
+def plan_warns_on_a_runtime_computed_save_path():
+    """A path only known at runtime cannot be planned, and is not guessed at."""
+    data = plan("""
+var name = "computed";
+@blank "hi" => name;
+""")
+    assert_eq(data["outputs"], [])
+    assert_true(any("computed at runtime" in w for w in data["warnings"]),
+                f"expected a runtime-path warning, got {data['warnings']}")
+
+
+@test
+def plan_sound_driven_duration_uses_the_probed_length():
+    """': sound ding' holds for the bite's real length (300ms), not 0ms."""
+    # .mp4 rather than .gif so the only warning in play is the probe one.
+    data = plan("""
+gif {
+    @blank 480x480 "one" : sound ding
+} => "clip.mp4";
+""")
+    out = data["outputs"][0]
+    assert_eq(out["cues"], 1)
+    unprobed = [w for w in data["warnings"] if "could not be probed" in w]
+    if unprobed:
+        # ffprobe absent. The keys are omitted rather than reported wrong, since
+        # a confidently-off duration renders fine and looks subtly broken.
+        assert_true("durationMs" not in out, f"unprobed output should omit durationMs: {out}")
+        assert_true("frames" not in out)
+    else:
+        assert_eq(out["durationMs"], 300)
+        assert_eq(out["frames"], 9)  # 300ms at 30fps
+
+
+@test
+def plan_writes_no_files():
+    """--plan must not produce output. That is the entire point of it."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        before = set(os.listdir(tmpdir))
+        plan("""
+gif {
+    @blank 480x480 "one" : 500ms sound ding
+    --- wipe 300ms ---
+    @blank 480x480 "two" : 500ms
+} => "should_not_exist.mp4";
+@blank "still" => "should_not_exist.png";
+""", tmpdir=tmpdir)
+        after = set(os.listdir(tmpdir))
+        assert_eq(after - before, set(), "--plan wrote files")
+
+
 # ── Snapshot tests ────────────────────────────────────────
 
 SNAPSHOT_SOURCES = {
@@ -844,6 +1062,19 @@ print good;
 print bad1;
 print bad2;
 var result = good + bad3;
+""",
+    # Cues and transitions are plain data on the gif entries, not AST nodes, so
+    # a snapshot is the only thing that pins their semantic tokens down. It also
+    # catches the analyzer inventing a diagnostic for `sound`, which stays a
+    # perfectly good variable name outside a gif block.
+    "gif_sound_cues": """
+var sound = 1;
+print sound;
+gif loop {
+    @dark 480x480 "one" : 500ms sound ding
+    --- crossfade 300ms easeOut sound whoosh ---
+    @dark 480x480 "two" : sound chime
+} => "cues.mp4";
 """,
 }
 

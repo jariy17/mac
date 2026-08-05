@@ -15,8 +15,10 @@
 
 #include "GifLimits.h"
 #include "MacClass.h"
+#include "MacSound.h"           // meme::MacSound (bite extensions, ffprobe durations)
 #include "MacTemplateRegistry.h"
 #include "NativeRegistry.h"
+#include "VideoEncoder.h"       // meme::VideoEncoder (ffmpeg probe for --catalog=formats)
 #include "nlohmann/json.hpp"
 
 #ifndef MAC_VERSION
@@ -752,6 +754,139 @@ namespace mac_catalog {
         };
     }
 
+    // What each bundled bite is for. Kept alongside the producer, the same way
+    // effectsJson carries its own descriptions; assets/sounds/CREDITS.md is the
+    // matching prose table. A bite with no entry here (a customer's own) simply
+    // reports an empty suggestedUse rather than a guess.
+    inline const std::unordered_map<std::string, std::string>& soundSuggestedUse() {
+        static const std::unordered_map<std::string, std::string> uses = {
+            {"whoosh", "Panel-to-panel slide."},
+            {"ding", "Step complete."},
+            {"chime", "Sequence complete."},
+            {"riser", "Build tension into a reveal."},
+            {"boom", "Punchline landing."},
+            {"record_scratch", "The \"wait, what?\" beat."},
+            {"click", "UI action in a tutorial."},
+            {"error", "The thing that went wrong."},
+        };
+        return uses;
+    }
+
+    // Bites an agent can name in a `sound` cue: the bundled ones next to the
+    // binary, plus any the script directory adds under assets/sounds/. Durations
+    // are probed for real (ffprobe), and come back null when ffprobe is absent -
+    // a guessed length would render successfully and look subtly off.
+    inline json soundsJson(const std::string& binaryDir) {
+        std::vector<std::pair<std::string, std::filesystem::path>> roots = {
+            {"builtin", std::filesystem::path(binaryDir) / "assets" / "sounds"},
+        };
+        auto scriptRoot = std::filesystem::path(meme::MacMeme::scriptDir()) / "assets" / "sounds";
+        std::error_code sameEc;
+        if (!std::filesystem::equivalent(roots[0].second, scriptRoot, sameEc)) {
+            roots.push_back({"custom", scriptRoot});
+        }
+
+        json items = json::array();
+        const auto& exts = meme::MacSound::extensions();
+        for (const auto& [source, root] : roots) {
+            if (!std::filesystem::is_directory(root)) continue;
+            // Sorted so the output is stable: directory_iterator order varies.
+            std::vector<std::filesystem::path> files;
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+                if (!entry.is_regular_file()) continue;
+                auto ext = entry.path().extension().string();
+                if (!ext.empty()) ext = ext.substr(1);
+                std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                if (std::find(exts.begin(), exts.end(), ext) != exts.end()) files.push_back(entry.path());
+            }
+            std::sort(files.begin(), files.end());
+
+            for (const auto& file : files) {
+                // A bite in a subdirectory is cued by its dotted name
+                // (assets/sounds/acme/jingle.wav -> `sound acme.jingle`).
+                auto relative = std::filesystem::relative(file, root).generic_string();
+                auto dot = relative.rfind('.');
+                auto id = dot == std::string::npos ? relative : relative.substr(0, dot);
+                std::replace(id.begin(), id.end(), '/', '.');
+
+                json duration = nullptr;
+                try {
+                    duration = meme::MacSound::durationMs(file.string());
+                } catch (const std::exception&) {
+                    // ffprobe missing or the file is undecodable. Listing the
+                    // bite without a duration beats omitting it entirely.
+                }
+                auto use = soundSuggestedUse().find(id);
+                items.push_back({
+                    {"id", id},
+                    {"durationMs", duration},
+                    {"suggestedUse", use == soundSuggestedUse().end() ? "" : use->second},
+                    {"source", source},
+                    {"path", file.generic_string()},
+                });
+            }
+        }
+        return items;
+    }
+
+    // Output formats and whether each one can actually run here. `mp4.available`
+    // is the whole point: an agent checks it before generating a script whose
+    // only output is a video this machine cannot encode.
+    inline json formatsJson() {
+        auto ffmpeg = meme::VideoEncoder::ffmpegVersion();
+        return {
+            {"gif", {
+                {"available", true},
+                {"extensions", json::array({"gif"})},
+                {"audio", false},
+                {"maxFrames", meme::MAX_GIF_FRAMES},
+                {"description", "Animated GIF. Always available, 256 colors, no audio."},
+            }},
+            {"mp4", {
+                {"available", !ffmpeg.empty()},
+                {"ffmpeg", ffmpeg.empty() ? json(nullptr) : json(ffmpeg)},
+                {"extensions", json::array({"mp4"})},
+                {"audio", true},
+                {"codec", "libx264"},
+                {"fps", meme::VideoEncoder::VIDEO_FPS},
+                {"maxFrames", meme::MAX_VIDEO_FRAMES},
+                {"description", ffmpeg.empty()
+                    ? std::string(meme::VideoEncoder::missingFfmpegMessage())
+                    : std::string("H.264 MP4 via ffmpeg. Required for sound cues.")},
+            }},
+        };
+    }
+
+    // Transition types and easing curves for `--- type duration easing ---`.
+    // Both lists mirror MacTimeline::renderTransitionFrame and applyEasing; the
+    // easing set is what the parser accepts, including `bounce`, which the
+    // implementation has always had and the prose docs had omitted.
+    inline json transitionsJson() {
+        return {
+            {"types", json::array({
+                {{"id", "crossfade"}, {"description", "Dissolve one frame into the next."}},
+                {{"id", "slideLeft"}, {"description", "Next frame slides in from the right."}},
+                {{"id", "slideRight"}, {"description", "Next frame slides in from the left."}},
+                {{"id", "slideUp"}, {"description", "Next frame slides in from below."}},
+                {{"id", "slideDown"}, {"description", "Next frame slides in from above."}},
+                {{"id", "wipe"}, {"description", "Hard vertical edge sweeps across."}},
+                {{"id", "fadeBlack"}, {"description", "Fade out to black, then in."}},
+                {{"id", "zoom"}, {"description", "Scale the next frame up into place."}},
+            })},
+            {"easings", json::array({
+                {{"id", "linear"}, {"description", "Constant rate. The default."}},
+                {{"id", "ease"}, {"description", "Smoothstep - gentle in and out."}},
+                {{"id", "easeIn"}, {"description", "Slow start, fast finish."}},
+                {{"id", "easeOut"}, {"description", "Fast start, slow finish."}},
+                {{"id", "easeInOut"}, {"description", "Slow at both ends."}},
+                {{"id", "bounce"}, {"description", "Overshoots and settles back."}},
+            })},
+            {"syntax", "--- <type> <duration> [easing] [sound <bite>] ---"},
+        };
+    }
+
     inline json idList(const json& items) {
         json out = json::array();
         for (const auto& item : items) out.push_back(item.at("id"));
@@ -871,8 +1006,12 @@ namespace mac_catalog {
         return {categories.begin(), categories.end()};
     }
 
-    inline std::vector<std::string> availableSelectors(const std::string& binaryDir) {
-        std::vector<std::string> selectors = {
+    // The one list of top-level selectors. Both the validation allowlist and
+    // the bare `mac --catalog` set derive from it - they used to be separate
+    // hand-copied vectors, so a selector added to one but not the other became
+    // either unreachable or missing from the full catalog with no compile error.
+    inline const std::vector<std::string>& topLevelSelectors() {
+        static const std::vector<std::string> selectors = {
             "templates",
             "assets",
             "effects",
@@ -881,7 +1020,15 @@ namespace mac_catalog {
             "style_presets",
             "limits",
             "allowed_names",
+            "sounds",
+            "formats",
+            "transitions",
         };
+        return selectors;
+    }
+
+    inline std::vector<std::string> availableSelectors(const std::string& binaryDir) {
+        auto selectors = topLevelSelectors();
         for (const auto& category : assetCategories(binaryDir)) {
             selectors.push_back("assets:" + category);
         }
@@ -897,23 +1044,16 @@ namespace mac_catalog {
         else if (selector == "style_presets") out["style_presets"] = stylePresetsJson();
         else if (selector == "limits") out["limits"] = limitsJson();
         else if (selector == "allowed_names") out["allowed_names"] = allowedNamesJson(binaryDir);
+        else if (selector == "sounds") out["sounds"] = soundsJson(binaryDir);
+        else if (selector == "formats") out["formats"] = formatsJson();
+        else if (selector == "transitions") out["transitions"] = transitionsJson();
         else return false;
         return true;
     }
 
     inline json catalogJson(const std::string& binaryDir, const std::string& selectorText = "") {
-        auto fullSelectors = std::vector<std::string>{
-            "templates",
-            "assets",
-            "effects",
-            "effect_definitions",
-            "layouts",
-            "style_presets",
-            "limits",
-            "allowed_names",
-        };
         auto selectors = selectorText.empty() || selectorText == "all"
-            ? fullSelectors
+            ? topLevelSelectors()
             : splitSelectors(selectorText);
 
         json out = {

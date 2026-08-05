@@ -123,7 +123,7 @@ echo ""
 echo "Results: $PASS passed, $FAIL failed, $TOTAL total"
 
 # Clean up generated test artifacts
-find "$BUILD_DIR" -maxdepth 1 \( -name '*.gif' -o -name '*.png' -o -name '*.jpg' \) -delete 2>/dev/null
+find "$BUILD_DIR" -maxdepth 1 \( -name '*.gif' -o -name '*.png' -o -name '*.jpg' -o -name '*.mp4' \) -delete 2>/dev/null
 
 if [ $FAIL -gt 0 ]; then
     exit 1

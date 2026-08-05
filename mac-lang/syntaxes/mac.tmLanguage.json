@@ -13,6 +13,7 @@
     { "include": "#class-declaration" },
     { "include": "#enum-declaration" },
     { "include": "#function-declaration" },
+    { "include": "#sound-cue" },
     { "include": "#block-keywords" },
     { "include": "#transition-separator" },
     { "include": "#function-call" },
@@ -101,6 +102,14 @@
     "block-keywords": {
       "name": "keyword.control.block.mac",
       "match": "\\b(gif|grid|loop)\\b(?=\\s+[{\\w\\d])"
+    },
+    "sound-cue": {
+      "comment": "sound cue on a gif frame or transition: sound ding, sound acme.jingle, sound \"a.wav\". A quoted path is left to #strings, which runs first.",
+      "match": "\\b(sound)\\b(?:\\s+([A-Za-z_][\\w]*(?:\\.[A-Za-z_][\\w]*)?))?",
+      "captures": {
+        "1": { "name": "keyword.control.mac" },
+        "2": { "name": "entity.name.tag.sound.mac" }
+      }
     },
     "transition-separator": {
       "name": "punctuation.separator.transition.mac",

@@ -76,7 +76,7 @@ g.save("output.gif");
 | `init()` | `Gif` | Constructor |
 | `frame(meme, duration)` | `Gif` | Add frame (chainable) |
 | `transition(type, duration)` | `Gif` | Add transition between frames (chainable) |
-| `save(path)` | `nil` | Save as animated GIF |
+| `save(path)` | `nil` | Save as animated GIF, or H.264 MP4 for a `.mp4` path |
 | `__add__(frame)` | `Gif` | Add Frame object |
 
 ## Helper Classes

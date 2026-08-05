@@ -95,6 +95,9 @@ All three must pass before pushing.
 | Escape sequences | `\n`, `\t`, `\\`, `\"`, `\r`, `\{` in strings | v0.8 |
 | If/else expressions | `if (cond) expr else expr` usable anywhere an expression is expected | v0.9 |
 | Save operator | `expr => "file.png"` writes output to `~/mac/output/` (or `MAC_OUTPUT_DIR`) | v0.1 |
+| MP4 output | `gif { ... } => "clip.mp4"` H.264 via ffmpeg | v0.14 |
+| Sound cues | `@dark "hi" : 2s sound ding`, `--- wipe 300ms sound whoosh ---` (mp4 only) | v0.14 |
+| Sound-driven duration | `@dark "hi" : sound narration` holds for the bite's length | v0.14 |
 
 ### Available Templates
 
@@ -116,9 +119,19 @@ Compose: `effect name = sepia >> contrast(1.5) >> vignette;`
 
 Types: `crossfade`, `slideLeft`, `slideRight`, `slideUp`, `slideDown`, `wipe`, `fadeBlack`, `zoom`
 
-Easing: `linear`, `easeIn`, `easeOut`, `easeInOut`
+Easing: `linear`, `ease`, `easeIn`, `easeOut`, `easeInOut`, `bounce`
 
 Syntax: `--- crossfade 300ms easeInOut ---` between gif entries
+
+`mac --catalog=transitions` returns both lists as JSON, generated from the implementation.
+
+### Sound Bites
+
+Built-in (`assets/sounds/`, currently generated placeholders): `whoosh`, `ding`, `chime`, `riser`, `boom`, `record_scratch`, `click`, `error`
+
+Custom: `sound "audio/x.wav"` (script-relative) or `sound acme.jingle` (`assets/sounds/acme/jingle.*`, script dir or install dir)
+
+Formats: whatever ffmpeg decodes - `wav`, `mp3`, `m4a`, `aac`, `ogg`, `flac`
 
 ## Development Checklist
 
@@ -189,7 +202,7 @@ Version lives in the `VERSION` file (single source of truth). CMake injects it a
 ## Architecture Notes
 
 - `print` is a language keyword, not a native function
-- `gif`, `grid` are contextual keywords (parsed as identifiers, checked in parser)
+- `gif`, `grid`, `loop`, `sound` are contextual keywords (parsed as identifiers, checked in parser)
 - Most implementation lives in headers due to C++ templates
 - `MacValue` is a `std::variant` with 13 alternatives (string, double, bool, monostate, MacCallable, MacInstance, MacArray, MacMap, RenderSurface, MacMeme, MacGif, MacTimeline, MacEnum)
 - The analyzer outputs JSON via `nlohmann/json` for LSP consumption
@@ -198,8 +211,14 @@ Version lives in the `VERSION` file (single source of truth). CMake injects it a
 - `pendingTailExpr_` parser field communicates tail expressions for implicit returns
 - `MAC_OUTPUT_DIR` env var overrides default output directory (`~/mac/output/`)
 - Output paths are sanitized (directory components stripped) to prevent path traversal
-- Template resolution validates canonical paths stay under script/binary directories
+- Template and sound resolution validate canonical paths stay under script/binary directories
+  via the shared `MacMeme::isUnder` helper (a prefix compare alone lets a symlink escape)
 - Max image dimensions clamped to 4096x4096, max GIF frames capped at 500
+- `MacTimeline::planSteps()` is the single timing walk: `emitFrames`, cue offsets, and `--plan` all consume it, so a planned frame count is what an encode produces
+- The step-to-30fps repeat count comes from `VideoEncoder::repeatFor` for both the encode and `--plan`. Do not re-derive it as `durationMs * fps / 1000`: that truncates, ignores the one-frame minimum, and disagreed with a real encode by a frame
+- `--plan` never evaluates the AST (the interpreter's `visitSaveExpr` writes files), so it only reports saves with a literal path
+- New catalog selectors go in `topLevelSelectors()` in `MacCatalog.h` - one list feeds both validation and the full catalog. Keep `formatsJson` out of `catalogFingerprint`: it holds the local ffmpeg version, and the fingerprint is a client cache key
+- `.mp4` save paths route `MacGif`/`MacTimeline` to `VideoEncoder` (ffmpeg over `platform::spawnWrite`, argv - never a shell string); max 9000 encoded video frames
 
 ## Code Style
 
@@ -213,7 +232,7 @@ Version lives in the `VERSION` file (single source of truth). CMake injects it a
 
 | File | Purpose |
 |------|---------|
-| `src/main.cpp` | CLI entry point |
+| `src/main.cpp` | CLI entry point (`--analyze`, `--plan`, `--catalog`, ...) |
 | `src/Scanner.cpp` | Lexer, string scanning, escape sequences |
 | `include/Scanner.h` | Token types, keywords map |
 | `src/Parser.cpp` | Recursive descent parser |
@@ -228,7 +247,10 @@ Version lives in the `VERSION` file (single source of truth). CMake injects it a
 | `include/MacLambda.h` | Lambda/closure with tail expression support |
 | `include/MacMeme.h` | Template map, resolveTemplate, path traversal protection |
 | `include/MacGif.h` | GIF frame storage, frame limit (500 max) |
-| `include/GifLimits.h` | `MAX_GIF_FRAMES` constant |
+| `include/GifLimits.h` | `MAX_GIF_FRAMES`, `MAX_VIDEO_FRAMES` constants |
+| `include/VideoEncoder.h` | H.264 MP4 output via ffmpeg (extension-dispatched from `save`) |
+| `include/MacSound.h` | Sound bite resolution, ffprobe duration cache, `MAX_SOUND_DRIVEN_MS` |
+| `include/MacPlan.h` | `--plan` read-only AST walk (no rendering, no writes) |
 | `include/MacAnalyzer.h` | Semantic analyzer entry point |
 | `include/AnalyzerWalk.h` | AST walk for analysis (match binding scope fix) |
 | `include/AnalyzerInference.h` | Type inference |

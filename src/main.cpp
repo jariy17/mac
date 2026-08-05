@@ -45,6 +45,30 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    // --plan mode: report the render plan as JSON without rendering anything
+    if (argc >= 2 && strcmp(argv[1], "--plan") == 0) {
+        if (wantsHelp(argc, argv)) {
+            cout << "mac --plan <file>\n\n"
+                 << "Report what the script would produce, as JSON, without\n"
+                 << "rendering a pixel or writing a file.\n\n"
+                 << "The JSON contains:\n"
+                 << "  outputs         One entry per 'expr => \"path\"' with a literal path:\n"
+                 << "                  path, format, durationMs, dimensions, frames, cues,\n"
+                 << "                  estimatedBytes. Timing keys appear for gif blocks only.\n"
+                 << "  assets.missing  Image templates and sound bites that did not resolve\n"
+                 << "  warnings        Everything else worth knowing before an encode, such as\n"
+                 << "                  ffmpeg being unavailable or cues on a .gif output\n\n"
+                 << "Use this instead of a full encode while iterating - a typo'd\n"
+                 << "asset path shows up here for free.\n";
+            return 0;
+        }
+        if (argc != 3) {
+            cerr << "Usage: mac --plan <file>" << endl;
+            return 1;
+        }
+        return runner::planFile(argv[2]);
+    }
+
     // --catalog mode: output runtime/catalog metadata as JSON
     if (argc >= 2) {
         std::string arg = argv[1];
@@ -62,7 +86,10 @@ int main(int argc, char **argv) {
                      << "  layouts            Layout types and slot counts\n"
                      << "  style_presets      Built-in style presets\n"
                      << "  limits             Runtime limits (dimensions, durations, etc.)\n"
-                     << "  allowed_names      Valid template and effect names\n\n"
+                     << "  allowed_names      Valid template and effect names\n"
+                     << "  sounds             Sound bites with probed durations\n"
+                     << "  formats            Output formats and whether each can run here\n"
+                     << "  transitions        Transition types and easing curves\n\n"
                      << "Examples:\n"
                      << "  mac --catalog\n"
                      << "  mac --catalog=limits\n"
@@ -148,6 +175,7 @@ int main(int argc, char **argv) {
              << "  mac                             Start the interactive REPL\n"
              << "  mac <script.mac>                Run a .mac file\n"
              << "  mac --analyze <file>            Output JSON analysis for LSP\n"
+             << "  mac --plan <file>               Report the render plan as JSON, render nothing\n"
              << "  mac --catalog[=<selectors>]     Output runtime catalog as JSON\n"
              << "  mac --uninstall [--purge]       Remove Mac installation\n"
              << "  mac --version, -v               Print version\n"

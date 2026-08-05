@@ -1,7 +1,8 @@
 #ifndef ASTPRINTER_H
 #define ASTPRINTER_H
 
-#include <string>               // string
+#include <cstddef>              // size_t (cue count)
+#include <string>               // string, to_string
 #include <sstream>              // ostringstream (S-expression output)
 #include <memory>               // shared_ptr
 #include "Expr.h"               // expr::Expr<T>, Visitor<T> (AST visiting)
@@ -123,8 +124,16 @@ namespace printer {
             return "(=> " + expr->value->visit(this->shared_from_this()) + " " + expr->path->visit(this->shared_from_this()) + ")";
         }
 
-        string visitGifBlockExpr(expr::GifBlockExpr<T>*) override {
-            return "<gif>";
+        // No new AST node for sound cues - they are plain data on Entry and
+        // Transition - so there is no new visitor stub to add, just the count.
+        string visitGifBlockExpr(expr::GifBlockExpr<T>* expr) override {
+            std::size_t cues = 0;
+            for (auto& entry : expr->entries) {
+                if (entry.cue) cues++;
+                if (entry.transition && entry.transition->cue) cues++;
+            }
+            if (cues == 0) return "<gif>";
+            return "<gif " + std::to_string(cues) + " cues>";
         }
 
         string visitGridBlockExpr(expr::GridBlockExpr<T>*) override {
