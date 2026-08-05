@@ -119,6 +119,17 @@
     ],
     "description": "Create and save an animated GIF"
   },
+  "Edit": {
+    "prefix": "edit",
+    "body": [
+      "edit {",
+      "\tclip \"${1:footage.mp4}\" trim ${2:0s}..${3:3s} caption \"${4:caption}\"",
+      "\t--- ${5:crossfade} ${6:300ms} ---",
+      "\tclip \"${7:more.mp4}\"",
+      "} => \"${8:out.mp4}\";"
+    ],
+    "description": "Edit block: video clips on the timeline (needs ffmpeg)"
+  },
   "Template": {
     "prefix": "template",
     "body": "var ${1:t} = Template(\"${2:two_panel}\");",
